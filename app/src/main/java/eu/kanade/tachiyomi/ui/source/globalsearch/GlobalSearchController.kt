@@ -36,6 +36,7 @@ import eu.kanade.tachiyomi.util.view.setOnQueryTextChangeListener
 import eu.kanade.tachiyomi.util.view.snack
 import eu.kanade.tachiyomi.util.view.toolbarHeight
 import eu.kanade.tachiyomi.util.view.withFadeTransaction
+import eu.kanade.tachiyomi.widget.EmptyView
 import uy.kohesive.injekt.injectLazy
 
 /**
@@ -422,16 +423,26 @@ open class GlobalSearchController(
             adapter?.removeAllScrollableFooters()
         }
 
-        val showEmpty =
-            showOnlyResults &&
-                loadingCount == 0 &&
-                searchResult.isNotEmpty() &&
-                applyResultsFilter(searchResult).isEmpty()
-        binding.emptyView.isVisible = showEmpty
-        if (showEmpty) {
-            binding.emptyView.show(R.drawable.ic_search_off_24dp, R.string.no_results_found)
+        when (globalSearchEmptyState(
+            started = presenter.hasSubmittedSearch,
+            sourceCount = searchResult.size,
+            loadingCount = loadingCount,
+            resultCount = searchResult.count { !it.results.isNullOrEmpty() },
+            failureCount = searchResult.count { it.searchFailed },
+            resultsOnly = showOnlyResults,
+        )) {
+            GlobalSearchEmptyState.HIDDEN -> binding.emptyView.hide()
+            GlobalSearchEmptyState.NO_SOURCES -> binding.emptyView.show(R.drawable.ic_search_off_24dp, R.string.vnext_search_no_sources)
+            GlobalSearchEmptyState.NO_RESULTS -> binding.emptyView.show(R.drawable.ic_search_off_24dp, R.string.no_results_found)
+            GlobalSearchEmptyState.SEARCH_FAILED -> binding.emptyView.show(
+                R.drawable.ic_search_off_24dp,
+                R.string.vnext_search_failed,
+                listOf(EmptyView.Action(R.string.retry) { presenter.retryCurrentSearch() }),
+            )
         }
     }
+
+    internal fun retryCurrentSearch() = presenter.retryCurrentSearch()
 
     private fun setHasResultsFilter(enabled: Boolean) {
         showOnlyResults = enabled

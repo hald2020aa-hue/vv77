@@ -1,0 +1,5 @@
+<resources>
+    <string name="vnext_search_no_sources">No enabled sources match the current search filters. Check the language and pinned-source settings.</string>
+    <string name="vnext_search_failed">No results could be shown because one or more sources failed. Try again or turn off Results only to see which sources failed.</string>
+    <string name="vnext_search_failed_retry">This source could not be searched. Tap to try the search again.</string>
+</resources>

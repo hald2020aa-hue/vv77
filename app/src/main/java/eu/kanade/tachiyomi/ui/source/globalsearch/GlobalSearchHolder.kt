@@ -71,6 +71,9 @@ class GlobalSearchHolder(
         binding.subtitle.isVisible = subtitle.isNotBlank()
         binding.subtitle.text = subtitle
 
+        binding.noResults.setOnClickListener(null)
+        binding.noResults.isClickable = false
+        binding.noResults.isFocusable = false
         when {
             results == null -> {
                 binding.progress.isVisible = true
@@ -79,8 +82,16 @@ class GlobalSearchHolder(
             results.isEmpty() -> {
                 binding.progress.isVisible = false
                 binding.noResults.setText(
-                    if (item.filtersOnlySkipped) R.string.no_filters_applied else R.string.no_results_found,
+                    when {
+                        item.searchFailed -> R.string.vnext_search_failed_retry
+                        item.filtersOnlySkipped -> R.string.no_filters_applied
+                        else -> R.string.no_results_found
+                    },
                 )
+                if (item.searchFailed) {
+                    binding.noResults.setOnClickListener { adapter.controller.retryCurrentSearch() }
+                    binding.noResults.isFocusable = true
+                }
                 binding.noResults.isVisible = true
                 binding.sourceCard.isVisible = false
             }

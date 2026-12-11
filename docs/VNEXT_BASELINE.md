@@ -78,3 +78,8 @@ A chapter translation session used page index alone in multiple reader UI consum
 ## Smart Translation control settings
 - The Smart Translation section exposes the reader's existing display modes (including legacy), floating button visibility and position reset, optional scroll translation, system fonts, weight, alignment, text size, line spacing and background opacity. Both controls use the same persisted keys and defaults; no migration or new shadow preferences.
 - Controls are localized in Arabic and English. Original/translation selection, corrections and the per-source glossary remain in context inside the reader; this change does not add an external provider or a separate glossary editor in Settings.
+
+## Global Search reliability and state
+- A single source error now appears on that source row with a retry action, rather than being reported as an empty catalogue. Results-only mode distinguishes a real empty result, no enabled sources, and an unsuccessful search. Retrying carries forward the original query and saved filter snapshot.
+- Source requests retain their existing count cap and enabled sources. The submitted Arabic/mixed-script query goes to extensions unchanged; this does not add Arabic matching to an external source that lacks it. Cancellation propagates; the generation gate rejects late results from older searches. Source searches and result database mapping execute off the UI dispatcher; list publication is serialized on the UI dispatcher.
+- Added JVM fixtures for request order and visible states. Live network/source and visual phone behavior require a device run.

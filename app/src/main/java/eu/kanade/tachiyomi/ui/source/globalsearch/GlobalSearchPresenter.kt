@@ -9,7 +9,6 @@ import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceManager
-import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.ui.base.presenter.BaseCoroutinePresenter
 import eu.kanade.tachiyomi.ui.source.searchhistory.FilterApplyResult
@@ -20,13 +19,18 @@ import eu.kanade.tachiyomi.util.system.launchIO
 import eu.kanade.tachiyomi.util.system.launchUI
 import eu.kanade.tachiyomi.util.system.withIOContext
 import eu.kanade.tachiyomi.util.system.withUIContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
@@ -58,6 +62,9 @@ open class GlobalSearchPresenter(
     val sourceFilterEnabled: Boolean = sourcesToUse == null && initialExtensionFilter.isNullOrEmpty()
 
     private var fetchSourcesJob: Job? = null
+    private val searchRequests = GlobalSearchRequestGate()
+    var hasSubmittedSearch = false
+        private set
 
     private var loadTime = hashMapOf<Long, Long>()
 
@@ -113,6 +120,10 @@ open class GlobalSearchPresenter(
         sources = getSourcesToQuery()
         // changing which sources get queried isn't a new search, so carry the filters over -
         // nothing else stages them, and [search] clears whatever isn't staged
+        retryCurrentSearch()
+    }
+
+    fun retryCurrentSearch() {
         stageFilters(savedFilters, filtersSourceId)
         search(query, force = true)
     }
@@ -198,70 +209,65 @@ open class GlobalSearchPresenter(
         // Return if there's nothing to do
         if (this.query == query && savedFilters == newFilters && !force) return
 
-        // Update query
+        // Capture the exact query, filters and list of sources for this request. Never normalize or
+        // transliterate what is sent to a source; Arabic, mixed scripts and filter snapshots pass through.
+        val request = searchRequests.begin()
+        val requestSources = sources.toList()
+        val pinnedSourceIds = preferences.pinnedCatalogues().get()
+        fetchSourcesJob?.cancel()
+        hasSubmittedSearch = true
         this.query = query
         savedFilters = newFilters
         filtersSourceId = newFiltersSourceId
+        loadTime.clear()
 
-        // Create image fetch subscription
         initializeFetchImageSubscription()
-
-        // Create items with the initial state
-        val initialItems = sources.map { createCatalogueSearchItem(it, null) }
+        val initialItems = requestSources.map { createCatalogueSearchItem(it, null) }
         items = initialItems
-        presenterScope.launchUI { view?.setItems(items) }
-        val pinnedSourceIds = preferences.pinnedCatalogues().get()
-
-        fetchSourcesJob?.cancel()
+        presenterScope.launchUI {
+            if (searchRequests.accepts(request)) view?.setItems(items)
+        }
         fetchSourcesJob =
             presenterScope.launch {
-                sources.forEach { source ->
-                    launch mainLaunch@{
+                requestSources.forEach { source ->
+                    launch {
                         semaphore.withPermit {
-                            if (this@GlobalSearchPresenter.items.find { it.source == source }?.results != null) {
-                                return@mainLaunch
-                            }
-                            val filterList = source.getFilterList()
-                            val filterResult =
-                                if (savedFilters.isEmpty()) {
-                                    null
-                                } else {
-                                    savedFilters.applyTo(filterList, strict = source.id == filtersSourceId)
+                            var filterResult: FilterApplyResult? = null
+                            try {
+                                val filterList = source.getFilterList()
+                                filterResult = if (newFilters.isEmpty()) null
+                                    else newFilters.applyTo(filterList, strict = source.id == newFiltersSourceId)
+                                if (query.isBlank() && filterResult == FilterApplyResult.NONE) {
+                                    publishResults(request, source, emptyList(), filterResult, pinnedSourceIds, skipped = true)
+                                    return@withPermit
                                 }
-                            if (query.isBlank() && filterResult == FilterApplyResult.NONE) {
-                                // sources that can't handle only filters have no unique results to show
-                                publishResults(
-                                    source,
-                                    emptyList(),
-                                    filterResult,
-                                    pinnedSourceIds,
-                                    skipped = true,
-                                )
-                                return@mainLaunch
-                            }
-                            val mangas =
-                                try {
-                                    source.getSearchManga(1, query, filterList)
-                                } catch (_: Exception) {
-                                    MangasPage(emptyList(), false)
-                                }.mangas
-                                    .take(10)
-                                    .map { networkToLocalManga(it, source.id) }
-                            fetchImage(mangas, source)
-                            if (mangas.isNotEmpty() && !loadTime.containsKey(source.id)) {
-                                loadTime[source.id] = Date().time
-                            }
-                            val duplicateIds =
-                                if (preferences.showDuplicateInLibraryItems().get()) {
-                                    withIOContext { db.duplicateLibraryMangaIds(mangas) }
-                                } else {
-                                    emptySet()
+                                val mangas = withIOContext {
+                                    val found = withTimeoutOrNull(45_000L) {
+                                        source.getSearchManga(1, query, filterList)
+                                    } ?: error("Source search timed out")
+                                    currentCoroutineContext().ensureActive()
+                                    found.mangas.take(10).map { networkToLocalManga(it, source.id) }
                                 }
-                            val mangaItems =
-                                mangas.map { manga ->
+                                currentCoroutineContext().ensureActive()
+                                val duplicateIds =
+                                    if (preferences.showDuplicateInLibraryItems().get()) {
+                                        withIOContext { db.duplicateLibraryMangaIds(mangas) }
+                                    } else {
+                                        emptySet()
+                                    }
+                                val mangaItems = mangas.map { manga ->
                                     GlobalSearchMangaItem(manga, isDuplicateInLibrary = manga.id in duplicateIds)
                                 }
-                            publishResults(source, mangaItems, filterResult, pinnedSourceIds)
+                                publishResults(request, source, mangaItems, filterResult, pinnedSourceIds)
+                                if (searchRequests.accepts(request)) fetchImage(mangas, source)
+                            } catch (_: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                publishResults(request, source, emptyList(), filterResult, pinnedSourceIds, failed = true)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                publishResults(request, source, emptyList(), filterResult, pinnedSourceIds, failed = true)
+                            }
                         }
                     }
                 }
@@ -278,29 +284,36 @@ open class GlobalSearchPresenter(
 
     /** Swaps [source]'s finished row in, re-sorts so sources with results bubble up, and pushes to the view. */
     private suspend fun publishResults(
+        request: Long,
         source: CatalogueSource,
         mangaItems: List<GlobalSearchMangaItem>,
         filterResult: FilterApplyResult?,
         pinnedSourceIds: Set<String>,
         skipped: Boolean = false,
-    ) {
+        failed: Boolean = false,
+    ) = withUIContext {
+        if (!searchRequests.accepts(request)) return@withUIContext
         val result =
             createCatalogueSearchItem(source, mangaItems, filterResult)
-                .also { it.filtersOnlySkipped = skipped }
+                .also {
+                    it.filtersOnlySkipped = skipped
+                    it.searchFailed = failed
+                }
+        if (mangaItems.isNotEmpty() && !loadTime.containsKey(source.id)) {
+            loadTime[source.id] = Date().time
+        }
         items =
             items
                 .map { item -> if (item.source == result.source) result else item }
                 .sortedWith(
                     compareBy(
-                        // Bubble up sources that actually have results
                         { it.results.isNullOrEmpty() },
-                        // Same as initial sort, i.e. pinned first then alphabetically
                         { it.source.id.toString() !in pinnedSourceIds },
                         { loadTime[it.source.id] ?: 0L },
                         { "${it.source.name.lowercase(Locale.getDefault())} (${it.source.lang})" },
                     ),
                 )
-        withUIContext { view?.setItems(items) }
+        view?.setItems(items)
     }
 
     /**

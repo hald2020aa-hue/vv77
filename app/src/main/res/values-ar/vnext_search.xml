@@ -1,0 +1,5 @@
+<resources>
+    <string name="vnext_search_no_sources">لا توجد مصادر مفعّلة تطابق الفلاتر الحالية. راجع اللغة وخيار المصادر المثبّتة.</string>
+    <string name="vnext_search_failed">تعذّر البحث في مصدر واحد أو أكثر. أعد المحاولة أو أوقف خيار «النتائج فقط» لمعرفة المصادر التي تعذّر البحث فيها.</string>
+    <string name="vnext_search_failed_retry">تعذّر البحث في هذا المصدر. اضغط لإعادة البحث.</string>
+</resources>

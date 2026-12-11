@@ -29,6 +29,7 @@ class GlobalSearchItem(
      * of them matched here
      */
     var filtersOnlySkipped: Boolean = false
+    var searchFailed: Boolean = false
 
     /**
      * Set view.
