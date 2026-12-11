@@ -66,4 +66,10 @@
     <string name="vnext_download_existing_blocked">An existing chapter was protected. No files were replaced.</string>
     <string name="vnext_download_incomplete">Some chapter pages are missing or incomplete. Retry to keep downloaded pages and fetch the rest.</string>
     <string name="vnext_download_finalize_failed">Could not finalize the chapter. The temporary download was kept.</string>
+    <string name="vnext_display_options">Reader translation controls</string>
+    <string name="vnext_translate_auto">Translate automatically while reading</string>
+    <string name="vnext_translate_reset_done">The button will appear in its default position next time you open the reader.</string>
+    <string name="vnext_typography_size">Translation text size</string>
+    <string name="vnext_typography_opacity">Translation background opacity</string>
+    <string name="vnext_typography_percentage">%1$d%%</string>
 </resources>

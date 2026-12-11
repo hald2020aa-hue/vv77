@@ -66,4 +66,10 @@
     <string name="vnext_download_existing_blocked">تمت حماية مجلد الفصل أو ملفه الموجود. لم تُستبدل الملفات.</string>
     <string name="vnext_download_incomplete">بعض صفحات الفصل ناقصة أو لم يكتمل تنزيلها. أعد المحاولة للاحتفاظ بالصفحات السليمة وجلب الباقي.</string>
     <string name="vnext_download_finalize_failed">تعذّر إنهاء تنزيل الفصل. بقيت الملفات المؤقتة محفوظة.</string>
+    <string name="vnext_display_options">أدوات الترجمة في القارئ</string>
+    <string name="vnext_translate_auto">الترجمة التلقائية أثناء القراءة</string>
+    <string name="vnext_translate_reset_done">يظهر الزر في موضعه الافتراضي عند فتح القارئ مجددًا.</string>
+    <string name="vnext_typography_size">حجم نص الترجمة</string>
+    <string name="vnext_typography_opacity">تعتيم خلفية الترجمة</string>
+    <string name="vnext_typography_percentage">%1$d٪</string>
 </resources>

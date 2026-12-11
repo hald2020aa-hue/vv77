@@ -362,7 +362,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         binding = ReaderActivityBinding.inflate(layoutInflater)
         setContentView(binding.root)
         translationShown = savedInstanceState?.getBoolean(::translationShown.name)
-            ?: translationUiPrefs.getBoolean("auto_translate", false)
+            ?: translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)
         if (BuildConfig.FLAVOR == "dev") setupReaderTranslateButton()
         withStyledAttributes(null, intArrayOf(android.R.attr.windowLightStatusBar)) {
             themeLightStatusBars = getBoolean(0, false)
@@ -967,8 +967,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             R.id.action_mv_plus_detect_mode -> suggestPlusReadingMode()
             R.id.action_translate_chapter -> askChapterTranslationLanguage()
             R.id.action_translation_auto -> {
-                val enable = !translationUiPrefs.getBoolean("auto_translate", false)
-                translationUiPrefs.edit().putBoolean("auto_translate", enable).apply()
+                val enable = !translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)
+                translationUiPrefs.edit().putBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, enable).apply()
                 translationShown = enable || translationShown
                 if (enable) {
                     lastAutoPage = null
@@ -1117,17 +1117,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val button = readerTranslateButton ?: return
         val bounds = readerTranslateBounds() ?: return
         button.x = left?.coerceIn(bounds.left, bounds.right)
-            ?: readerButtonPosition(translationUiPrefs.getFloat("vnext_button_x", 1f), bounds.left, bounds.right)
+            ?: readerButtonPosition(translationUiPrefs.getFloat(ReaderTranslationPrefs.BUTTON_X, 1f), bounds.left, bounds.right)
         button.y = top?.coerceIn(bounds.top, bounds.bottom)
-            ?: readerButtonPosition(translationUiPrefs.getFloat("vnext_button_y", 0f), bounds.top, bounds.bottom)
+            ?: readerButtonPosition(translationUiPrefs.getFloat(ReaderTranslationPrefs.BUTTON_Y, 0f), bounds.top, bounds.bottom)
     }
 
     private fun rememberReaderTranslateButton() {
         val button = readerTranslateButton ?: return
         val bounds = readerTranslateBounds() ?: return
         translationUiPrefs.edit()
-            .putFloat("vnext_button_x", readerButtonFraction(button.x, bounds.left, bounds.right, translationUiPrefs.getFloat("vnext_button_x", 1f)))
-            .putFloat("vnext_button_y", readerButtonFraction(button.y, bounds.top, bounds.bottom, translationUiPrefs.getFloat("vnext_button_y", 0f)))
+            .putFloat(ReaderTranslationPrefs.BUTTON_X, readerButtonFraction(button.x, bounds.left, bounds.right, translationUiPrefs.getFloat(ReaderTranslationPrefs.BUTTON_X, 1f)))
+            .putFloat(ReaderTranslationPrefs.BUTTON_Y, readerButtonFraction(button.y, bounds.top, bounds.bottom, translationUiPrefs.getFloat(ReaderTranslationPrefs.BUTTON_Y, 0f)))
             .apply()
     }
 
@@ -1146,7 +1146,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     0 -> showCurrentPageTranslation()
                     1 -> chooseTranslationMode()
                     2 -> {
-                        translationUiPrefs.edit().remove("vnext_button_x").remove("vnext_button_y").apply()
+                        translationUiPrefs.edit().remove(ReaderTranslationPrefs.BUTTON_X).remove(ReaderTranslationPrefs.BUTTON_Y).apply()
                         placeReaderTranslateButton()
                     }
                     3 -> {
@@ -1163,7 +1163,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun refreshReaderTranslateButton() {
         val button = readerTranslateButton ?: return
         val key = translatedPage?.translationKey()
-        button.isVisible = key != null && translationUiPrefs.getBoolean("vnext_show_translation_button", true)
+        button.isVisible = key != null && translationUiPrefs.getBoolean(ReaderTranslationPrefs.SHOW_BUTTON, true)
         if (key == null) return
         val progress = chapterTranslator.progress.value
         val sameChapter = progress.chapterId == key.first
@@ -1185,7 +1185,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             busy -> Color.rgb(255, 217, 122)
             failed -> Color.rgb(255, 160, 172)
             active -> Color.rgb(152, 255, 232)
-            translationUiPrefs.getBoolean("auto_translate", false) -> Color.rgb(138, 229, 255)
+            translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false) -> Color.rgb(138, 229, 255)
             else -> Color.WHITE
         })
     }
@@ -1210,7 +1210,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     }
 
     private fun startAutoTranslationIfConfigured(page: ReaderPage) {
-        if (!translationShown || !translationUiPrefs.getBoolean("auto_translate", false)) return
+        if (!translationShown || !translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)) return
         val key = page.translationKey() ?: return
         if (autoTranslationFailureChapter != key.first) {
             autoTranslationFailureChapter = key.first
@@ -1308,7 +1308,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 .append(result?.blocks?.count { it.arabic.isNotBlank() } ?: 0)
             append("\nالحالة الحالية: ").append(if (state?.running == true) "تعمل الترجمة" else "الترجمة متوقفة")
             append("\nالاكتشاف التلقائي: ")
-            append(if (translationUiPrefs.getBoolean("auto_translate", false)) "مفعّل" else "متوقف")
+            append(if (translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)) "مفعّل" else "متوقف")
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
             append("\nالنماذج: يُطلب تنزيلها على الجهاز عند أول ترجمة")
             append("\nالكاش: النصوص والإحداثيات فقط؛ الصور الأصلية لا تُعدّل")
@@ -1611,8 +1611,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         image.showTranslation(
             blocks,
             translationShown && blocks.isNotEmpty(),
-            translationUiPrefs.getFloat("opacity", .83f),
-            translationUiPrefs.getFloat("font_scale", 1f),
+            translationUiPrefs.getFloat(ReaderTranslationPrefs.OPACITY, .83f),
+            translationUiPrefs.getFloat(ReaderTranslationPrefs.FONT_SCALE, 1f),
             translationMode(),
             readerArabicTypography(),
         )
@@ -1767,17 +1767,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun showTranslationAppearance() {
         val fontBar = android.widget.SeekBar(this).apply {
             max = 85 // 75..160 percent, including 100
-            progress = (100 * translationUiPrefs.getFloat("font_scale", 1f)).toInt().coerceIn(75, 160) - 75
+            progress = (100 * translationUiPrefs.getFloat(ReaderTranslationPrefs.FONT_SCALE, 1f)).toInt().coerceIn(75, 160) - 75
             contentDescription = "حجم خط الترجمة"
         }
         val opacityBar = android.widget.SeekBar(this).apply {
             max = 55 // 45..100 percent
-            progress = (100 * translationUiPrefs.getFloat("opacity", 0.83f)).toInt().coerceIn(45, 100) - 45
+            progress = (100 * translationUiPrefs.getFloat(ReaderTranslationPrefs.OPACITY, 0.83f)).toInt().coerceIn(45, 100) - 45
             contentDescription = "شفافية خلفية الترجمة"
         }
         val showButton = androidx.appcompat.widget.SwitchCompat(this).apply {
             setText(R.string.vnext_translate_show_button)
-            isChecked = translationUiPrefs.getBoolean("vnext_show_translation_button", true)
+            isChecked = translationUiPrefs.getBoolean(ReaderTranslationPrefs.SHOW_BUTTON, true)
         }
         val modeChoice = androidx.appcompat.widget.AppCompatButton(this).apply {
             setText(R.string.vnext_display_mode)
@@ -1790,7 +1790,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val reset = androidx.appcompat.widget.AppCompatButton(this).apply {
             setText(R.string.vnext_translate_reset)
             setOnClickListener {
-                translationUiPrefs.edit().remove("vnext_button_x").remove("vnext_button_y").apply()
+                translationUiPrefs.edit().remove(ReaderTranslationPrefs.BUTTON_X).remove(ReaderTranslationPrefs.BUTTON_Y).apply()
                 placeReaderTranslateButton()
             }
         }
@@ -1814,9 +1814,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             .setView(fields)
             .setPositiveButton("تطبيق") { _, _ ->
                 translationUiPrefs.edit()
-                    .putFloat("font_scale", (75 + fontBar.progress) / 100f)
-                    .putFloat("opacity", (45 + opacityBar.progress) / 100f)
-                    .putBoolean("vnext_show_translation_button", showButton.isChecked)
+                    .putFloat(ReaderTranslationPrefs.FONT_SCALE, (75 + fontBar.progress) / 100f)
+                    .putFloat(ReaderTranslationPrefs.OPACITY, (45 + opacityBar.progress) / 100f)
+                    .putBoolean(ReaderTranslationPrefs.SHOW_BUTTON, showButton.isChecked)
                     .apply()
                 refreshTranslationOverlays()
                 refreshReaderTranslateButton()
@@ -1826,10 +1826,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     }
 
     private fun readerArabicTypography() = ReaderArabicTypography(
-        ReaderArabicFont.fromStored(translationUiPrefs.getString("vnext_font_family", null)),
-        bold = translationUiPrefs.getBoolean("vnext_font_bold", false),
-        rightAligned = translationUiPrefs.getBoolean("vnext_font_align_right", false),
-        lineSpacing = translationUiPrefs.getFloat("vnext_line_height", 1f),
+        ReaderArabicFont.fromStored(translationUiPrefs.getString(ReaderTranslationPrefs.FONT_FAMILY, null)),
+        bold = translationUiPrefs.getBoolean(ReaderTranslationPrefs.FONT_BOLD, false),
+        rightAligned = translationUiPrefs.getBoolean(ReaderTranslationPrefs.FONT_ALIGN_RIGHT, false),
+        lineSpacing = translationUiPrefs.getFloat(ReaderTranslationPrefs.LINE_HEIGHT, 1f),
     )
 
     private fun showReaderArabicTypography() {
@@ -1859,10 +1859,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             .setView(fields)
             .setPositiveButton(R.string.vnext_translation_save) { _, _ ->
                 translationUiPrefs.edit()
-                    .putString("vnext_font_family", if (serif.isChecked) ReaderArabicFont.SERIF.name else ReaderArabicFont.SYSTEM.name)
-                    .putBoolean("vnext_font_bold", bold.isChecked)
-                    .putBoolean("vnext_font_align_right", right.isChecked)
-                    .putFloat("vnext_line_height", 1f + spacing.progress / 100f)
+                    .putString(ReaderTranslationPrefs.FONT_FAMILY, if (serif.isChecked) ReaderArabicFont.SERIF.name else ReaderArabicFont.SYSTEM.name)
+                    .putBoolean(ReaderTranslationPrefs.FONT_BOLD, bold.isChecked)
+                    .putBoolean(ReaderTranslationPrefs.FONT_ALIGN_RIGHT, right.isChecked)
+                    .putFloat(ReaderTranslationPrefs.LINE_HEIGHT, 1f + spacing.progress / 100f)
                     .apply()
                 refreshTranslationOverlays()
             }
@@ -1903,24 +1903,16 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
     private fun translationMode(): ReaderTranslationMode {
         val default = if (BuildConfig.FLAVOR == "dev") ReaderTranslationMode.SMART_REPLACE else ReaderTranslationMode.LEGACY
-        return ReaderTranslationMode.fromStored(translationUiPrefs.getString("vnext_translation_mode", null), default)
+        return ReaderTranslationMode.fromStored(translationUiPrefs.getString(ReaderTranslationPrefs.DISPLAY_MODE, null), default)
     }
 
     private fun chooseTranslationMode() {
         val modes = ReaderTranslationMode.entries
-        val titles = modes.map {
-            getString(when (it) {
-                ReaderTranslationMode.SMART_REPLACE -> R.string.vnext_mode_smart
-                ReaderTranslationMode.DUAL_LANGUAGE -> R.string.vnext_mode_dual
-                ReaderTranslationMode.BUBBLE_SUBTITLE -> R.string.vnext_mode_subtitle
-                ReaderTranslationMode.TRANSLATION_PANEL -> R.string.vnext_mode_panel
-                ReaderTranslationMode.LEGACY -> R.string.vnext_mode_legacy
-            })
-        }.toTypedArray()
+        val titles = modes.map { getString(it.labelRes) }.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(R.string.vnext_display_mode)
             .setSingleChoiceItems(titles, modes.indexOf(translationMode())) { dialog, index ->
-                translationUiPrefs.edit().putString("vnext_translation_mode", modes[index].name).apply()
+                translationUiPrefs.edit().putString(ReaderTranslationPrefs.DISPLAY_MODE, modes[index].name).apply()
                 translationPanelOpen = true
                 refreshTranslationOverlays()
                 refreshReaderTranslateButton()

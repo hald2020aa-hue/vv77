@@ -1,13 +1,18 @@
 package eu.kanade.tachiyomi.ui.setting
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.text.format.Formatter
+import android.widget.SeekBar
 import androidx.appcompat.app.AlertDialog
 import androidx.preference.Preference
+import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicFont
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderLocalModelManager
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderModelDownload
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationPrefs
 import eu.kanade.tachiyomi.ui.reader.translation.SourceTextLanguage
 import eu.kanade.tachiyomi.ui.reader.translation.V9ChapterTranslationCache
@@ -69,6 +74,58 @@ class SettingsTranslationController : SettingsController() {
                         }.setNegativeButton(android.R.string.cancel, null).show()
                 }
             }
+        }
+
+        preferenceCategory {
+            titleRes = R.string.vnext_translation_display_options
+            preference {
+                titleRes = R.string.vnext_display_mode
+                val row = this
+                fun current() = ReaderTranslationMode.fromStored(
+                    prefs.getString(ReaderTranslationPrefs.DISPLAY_MODE, null), ReaderTranslationMode.SMART_REPLACE,
+                )
+                row.setSummary(current().labelRes)
+                onClick {
+                    val modes = ReaderTranslationMode.entries
+                    AlertDialog.Builder(display)
+                        .setTitle(R.string.vnext_display_mode)
+                        .setSingleChoiceItems(modes.map { display.getString(it.labelRes) }.toTypedArray(), current().ordinal) { dialog, index ->
+                            prefs.edit().putString(ReaderTranslationPrefs.DISPLAY_MODE, modes[index].name).apply()
+                            row.setSummary(current().labelRes)
+                            dialog.dismiss()
+                        }.setNegativeButton(android.R.string.cancel, null).show()
+                }
+            }
+            readerToggle(prefs, R.string.vnext_translate_show_button, ReaderTranslationPrefs.SHOW_BUTTON, true)
+            readerToggle(prefs, R.string.vnext_translate_auto, ReaderTranslationPrefs.AUTO_TRANSLATE, false)
+            preference {
+                titleRes = R.string.vnext_translate_reset
+                onClick {
+                    prefs.edit().remove(ReaderTranslationPrefs.BUTTON_X).remove(ReaderTranslationPrefs.BUTTON_Y).apply()
+                    message(display, R.string.vnext_translate_reset_done)
+                }
+            }
+        }
+
+        preferenceCategory {
+            titleRes = R.string.vnext_typography
+            switchPreference {
+                titleRes = R.string.vnext_typography_serif
+                isPersistent = false
+                isChecked = ReaderArabicFont.fromStored(prefs.getString(ReaderTranslationPrefs.FONT_FAMILY, null)) == ReaderArabicFont.SERIF
+                onChange { enabled ->
+                    if (enabled !is Boolean) false else {
+                        val font = if (enabled) ReaderArabicFont.SERIF else ReaderArabicFont.SYSTEM
+                        prefs.edit().putString(ReaderTranslationPrefs.FONT_FAMILY, font.name).apply()
+                        true
+                    }
+                }
+            }
+            readerToggle(prefs, R.string.vnext_typography_bold, ReaderTranslationPrefs.FONT_BOLD, false)
+            readerToggle(prefs, R.string.vnext_typography_right, ReaderTranslationPrefs.FONT_ALIGN_RIGHT, false)
+            readerPercentage(prefs, R.string.vnext_typography_size, ReaderTranslationPrefs.FONT_SCALE, 75..160, 100)
+            readerPercentage(prefs, R.string.vnext_typography_spacing, ReaderTranslationPrefs.LINE_HEIGHT, 100..150, 100)
+            readerPercentage(prefs, R.string.vnext_typography_opacity, ReaderTranslationPrefs.OPACITY, 45..100, 83)
         }
 
         preferenceCategory {
@@ -140,6 +197,54 @@ class SettingsTranslationController : SettingsController() {
             }
         }
         this
+    }
+
+    private fun PreferenceGroup.readerToggle(prefs: SharedPreferences, label: Int, storedKey: String, default: Boolean) {
+        switchPreference {
+            titleRes = label
+            isPersistent = false
+            isChecked = prefs.getBoolean(storedKey, default)
+            onChange { value ->
+                if (value !is Boolean) false else {
+                    prefs.edit().putBoolean(storedKey, value).apply()
+                    true
+                }
+            }
+        }
+    }
+
+    private fun PreferenceGroup.readerPercentage(
+        prefs: SharedPreferences,
+        label: Int,
+        storedKey: String,
+        values: IntRange,
+        default: Int,
+    ) {
+        preference {
+            titleRes = label
+            val row = this
+            val display = context
+            fun current(): Int {
+                val stored = prefs.getFloat(storedKey, default / 100f)
+                return if (stored.isFinite()) kotlin.math.round(stored * 100f).toInt().coerceIn(values) else default
+            }
+            fun formatted() = display.getString(R.string.vnext_typography_percentage, current())
+            row.summary = formatted()
+            onClick {
+                val slider = SeekBar(display).apply {
+                    max = values.last - values.first
+                    progress = current() - values.first
+                    contentDescription = display.getString(label)
+                }
+                AlertDialog.Builder(display)
+                    .setTitle(label)
+                    .setView(slider)
+                    .setPositiveButton(R.string.vnext_translation_save) { _, _ ->
+                        prefs.edit().putFloat(storedKey, (values.first + slider.progress) / 100f).apply()
+                        row.summary = formatted()
+                    }.setNegativeButton(android.R.string.cancel, null).show()
+            }
+        }
     }
 
     private fun runModelAction(context: Context, row: Preference, work: suspend () -> Unit) {
