@@ -77,7 +77,7 @@ class SettingsTranslationController : SettingsController() {
         }
 
         preferenceCategory {
-            titleRes = R.string.vnext_translation_display_options
+            titleRes = R.string.vnext_display_options
             preference {
                 titleRes = R.string.vnext_display_mode
                 val row = this
