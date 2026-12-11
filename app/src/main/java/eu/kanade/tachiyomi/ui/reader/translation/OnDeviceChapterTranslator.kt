@@ -340,17 +340,24 @@ class OnDeviceChapterTranslator(
             val recognized = recognizeVnextTile(recognizer, bitmap, lifetime)
             val valid = recognized.textBlocks.mapNotNull { b ->
                 val bounds = b.boundingBox ?: return@mapNotNull null
-                val verticalCjk = (activeLanguage == SourceTextLanguage.JAPANESE ||
+                val legacyVerticalCjk = (activeLanguage == SourceTextLanguage.JAPANESE ||
                     activeLanguage == SourceTextLanguage.CHINESE) &&
                     bounds.height() >= bounds.width() * 1.45f && b.lines.size > 1
-                val raw = if (verticalCjk) {
+                val priorRaw = if (legacyVerticalCjk) {
                     b.lines.sortedWith(compareByDescending<com.google.mlkit.vision.text.Text.Line> {
                         it.boundingBox?.centerX() ?: Int.MIN_VALUE
                     }.thenBy { it.boundingBox?.top ?: 0 }).joinToString("") { it.text.trim() }
                 } else b.text
-                val dialogue = cleanOcrDialogue(raw)
+                val newRaw = if (activeLanguage == SourceTextLanguage.JAPANESE) {
+                    val runs = b.lines.mapNotNull run@{ line ->
+                        val rect = line.boundingBox ?: return@run null
+                        JapaneseOcrRun(line.text, rect.left, rect.top, rect.right, rect.bottom)
+                    }
+                    if (runs.size == b.lines.size) orderJapaneseVerticalRuns(runs, bounds.width(), bounds.height()) else null
+                } else null
+                val dialogue = cleanOcrDialogue(newRaw ?: if (activeLanguage == SourceTextLanguage.JAPANESE) b.text else priorRaw)
                 if (dialogue.isEmpty()) return@mapNotNull null
-                Triple(b, bounds, dialogue)
+                Triple(cleanOcrDialogue(priorRaw), bounds, dialogue)
             }
             if (valid.isEmpty()) return@scanOcrFrames true
             // Segmentation is bounded to a 640px thumbnail of THIS tile, not
@@ -399,11 +406,6 @@ class OnDeviceChapterTranslator(
             }
             for (group in groups) {
                 coroutineContext.ensureActive()
-                val raw = group.text
-                val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
-                    toEnglish.translate(raw).awaitTask()
-                } else raw
-                val arabic = toArabic.translate(english).awaitTask()
                 val box = group.glyph
                 val detected = group.contour ?: withContext(Dispatchers.Default) {
                     detectSpeechBalloonRegion(pixels, sw, sh, box,
@@ -423,6 +425,17 @@ class OnDeviceChapterTranslator(
                     tileRect.left, tileRect.top, tileRect.right, tileRect.bottom,
                     slice,
                 )
+                val raw = if (activeLanguage == SourceTextLanguage.JAPANESE && respectSavedEdits) {
+                    val previous = valid[group.indices.single()].first
+                    val geometry = NormalizedBubbleRect(fullRect.left, fullRect.top, fullRect.right, fullRect.bottom)
+                    if (previous.isNotBlank() && previous != group.text && hasSavedFragmentEdit(page, previous, geometry)) {
+                        previous
+                    } else group.text
+                } else group.text
+                val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
+                    toEnglish.translate(raw).awaitTask()
+                } else raw
+                val arabic = toArabic.translate(english).awaitTask()
                 blocks += TranslatedTextBlock(
                     raw, arabic, fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
                     bubbleDetected = detected != null,

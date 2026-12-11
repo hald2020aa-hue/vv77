@@ -40,7 +40,7 @@ class PermanentSetupTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), base64.b64decode(writes[0][1]["payload"]))
             self.assertEqual(password.encode(), writes[1][1]["payload"])
             cert = subprocess.check_output([
-                "keytool", "-exportcert", "-storetype", "JKS", "-alias", setup.ALIAS,
+                "keytool", "-exportcert", "-storetype", "PKCS12", "-alias", setup.ALIAS,
                 "-keystore", str(path), "-storepass:env", "VNEXT_TEST_PASSWORD",
             ], env=dict(os.environ, VNEXT_TEST_PASSWORD=password))
             self.assertEqual(hashlib.sha256(cert).hexdigest(), writes[2][0][-1])
