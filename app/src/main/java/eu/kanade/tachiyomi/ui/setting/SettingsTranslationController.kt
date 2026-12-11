@@ -79,7 +79,7 @@ class SettingsTranslationController : SettingsController() {
                 onClick {
                     runModelAction(display, this) {
                         val installed = ReaderLocalModelManager.installed()
-                        if (!isAttached) return@runModelAction
+                        if (!this@SettingsTranslationController.isAttached) return@runModelAction
                         val tags = ReaderLocalModelManager.tags
                         val labels = tags.map { tag ->
                             display.getString(R.string.vnext_translation_model_line, localizedLanguage(display, tag),
@@ -100,7 +100,7 @@ class SettingsTranslationController : SettingsController() {
                                             runModelAction(display, this) {
                                                 if (removing) ReaderLocalModelManager.delete(tag)
                                                 else ReaderLocalModelManager.download(tag, policy)
-                                                if (isAttached) message(display, if (removing) R.string.vnext_model_removed else R.string.vnext_model_ready)
+                                                if (this@SettingsTranslationController.isAttached) message(display, if (removing) R.string.vnext_model_removed else R.string.vnext_model_ready)
                                             }
                                         }.setNegativeButton(android.R.string.cancel, null).show()
                                 }
@@ -115,7 +115,7 @@ class SettingsTranslationController : SettingsController() {
                 onClick {
                     viewScope.launch {
                         val size = Formatter.formatShortFileSize(display, cache.bytesOnDisk())
-                        if (!isAttached) return@launch
+                        if (!this@SettingsTranslationController.isAttached) return@launch
                         AlertDialog.Builder(display)
                             .setTitle(R.string.vnext_translation_cache)
                             .setMessage(display.getString(R.string.vnext_translation_clear_confirm, size))
@@ -124,12 +124,12 @@ class SettingsTranslationController : SettingsController() {
                                 viewScope.launch {
                                     try {
                                         val failed = cache.clearTemporaryResults()
-                                        if (isAttached) message(display,
+                                        if (this@SettingsTranslationController.isAttached) message(display,
                                             if (failed == 0) R.string.vnext_translation_cache_cleared else R.string.vnext_translation_cache_partial)
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
-                                        if (isAttached) message(display, R.string.vnext_translation_cache_partial)
+                                        if (this@SettingsTranslationController.isAttached) message(display, R.string.vnext_translation_cache_partial)
                                     } finally {
                                         row.isEnabled = true
                                     }
@@ -151,11 +151,11 @@ class SettingsTranslationController : SettingsController() {
         viewScope.launch {
             try {
                 val completed = withTimeoutOrNull(180_000L) { work(); true } ?: false
-                if (!completed && isAttached) message(context, R.string.vnext_model_timeout)
+                if (!completed && this@SettingsTranslationController.isAttached) message(context, R.string.vnext_model_timeout)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (isAttached) message(context, R.string.vnext_model_failed)
+                if (this@SettingsTranslationController.isAttached) message(context, R.string.vnext_model_failed)
             } finally {
                 row.summary = prior
                 row.isEnabled = true
