@@ -344,6 +344,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         super.onCreate(savedInstanceState)
         binding = ReaderActivityBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        translationShown = savedInstanceState?.getBoolean(::translationShown.name)
+            ?: translationUiPrefs.getBoolean("auto_translate", false)
+        if (BuildConfig.FLAVOR == "dev") setupReaderTranslateButton()
         withStyledAttributes(null, intArrayOf(android.R.attr.windowLightStatusBar)) {
             themeLightStatusBars = getBoolean(0, false)
         }
@@ -606,6 +609,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
      */
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(::menuVisible.name, menuVisible)
+        outState.putBoolean(::translationShown.name, translationShown)
         (viewer as? PagerViewer)?.let { pViewer ->
             val config = pViewer.config
             if (config.doublePages) {
@@ -948,8 +952,15 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 val enable = !translationUiPrefs.getBoolean("auto_translate", false)
                 translationUiPrefs.edit().putBoolean("auto_translate", enable).apply()
                 translationShown = enable || translationShown
-                if (enable) translatedPage?.let { startAutoTranslationIfConfigured(it) }
-                toast(if (enable) "الترجمة التلقائية مفعلة للفصول القادمة" else "الترجمة التلقائية متوقفة")
+                if (enable) {
+                    lastAutoPage = null
+                    autoTranslationAttempts = 0
+                    translatedPage?.let { startAutoTranslationIfConfigured(it) }
+                } else {
+                    if (visibleTranslationAutomatic) translationJob?.cancel()
+                    refreshReaderTranslateButton()
+                }
+                toast(if (enable) "الترجمة التلقائية أثناء القراءة مفعلة" else "الترجمة التلقائية متوقفة")
             }
             R.id.action_translation_edit -> editCurrentPageArabic()
             R.id.action_translation_diagnostics -> showTranslationDiagnostics()
@@ -958,15 +969,16 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 translationShown = !translationShown
                 refreshTranslationOverlays()
                 refreshTranslationBanner()
+                refreshReaderTranslateButton()
                 toast(if (translationShown) "عرض الترجمة العربية" else "عرض الصفحات الأصلية")
             }
             R.id.action_translation_appearance -> showTranslationAppearance()
             R.id.action_translation_retry -> retryFailedTranslations()
             R.id.action_translation_stop -> {
                 translationJob?.cancel()
-                translationJob = null
                 translationBanner?.isVisible = false
                 refreshTranslationOverlays()
+                refreshReaderTranslateButton()
             }
             else -> return super.onOptionsItemSelected(item)
         }
@@ -988,6 +1000,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             .setItems(languages.map { it.arabicName }.toTypedArray()) { _, selected ->
                 val previous = translationJob
                 previous?.cancel()
+                visibleTranslationRequest = null
+                visibleTranslationAutomatic = false
                 translationShown = true
                 lastTranslationLanguage = languages[selected]
                 translationBanner?.isVisible = false
@@ -1017,44 +1031,213 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             chapterTranslator.progress.collect {
                 refreshTranslationBanner()
                 refreshTranslationOverlays()
+                refreshReaderTranslateButton()
             }
         }
     }
 
-    /** User-controlled opt-in. Retry once on another visible page if a text-free
-     * cover caused an early language-detection failure; avoid download loops. */
-    private var autoTranslationAttemptChapterId: Long? = null
+    private var readerTranslateButton: ReaderTranslateButton? = null
+    private var readerTranslateHost: FrameLayout? = null
+    private var visibleTranslationRequest: Pair<Long, Int>? = null
+    private var visibleTranslationAutomatic = false
+    private var lastAutoPage: Pair<Long, Int>? = null
+    private var autoTranslationFailureChapter: Long? = null
     private var autoTranslationAttempts = 0
-    private var autoTranslationLastPageIndex = -1
+
+    private fun ReaderPage.translationKey(): Pair<Long, Int>? = chapter.chapter.id?.let { it to index }
+
+    private fun setupReaderTranslateButton() {
+        val host = findViewById<FrameLayout>(android.R.id.content)
+        readerTranslateHost = host
+        val size = 48.dpToPx
+        val button = ReaderTranslateButton(this).apply {
+            setImageResource(R.drawable.ic_translate_24dp)
+            val pad = 11.dpToPx
+            setPadding(pad, pad, pad, pad)
+            elevation = 6.dpToPx.toFloat()
+            isVisible = false
+            contentDescription = getString(R.string.vnext_translate_page)
+            setOnClickListener { toggleVisiblePageTranslation() }
+            setOnLongClickListener { showReaderTranslateActions(); true }
+            onMove = { left, top -> placeReaderTranslateButton(left, top) }
+            onDragFinished = { rememberReaderTranslateButton() }
+        }
+        readerTranslateButton = button
+        host.addView(button, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT))
+        host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            placeReaderTranslateButton()
+        }
+        button.post { placeReaderTranslateButton() }
+    }
+
+    private fun readerTranslateBounds(): android.graphics.RectF? {
+        val host = readerTranslateHost ?: return null
+        if (host.width <= 0 || host.height <= 0) return null
+        val insets = host.rootWindowInsetsCompat?.ignoredSystemInsets
+        val margin = 12.dpToPx
+        val buttonSize = 48.dpToPx
+        val left = ((insets?.left ?: 0) + margin).toFloat()
+        // Reserve toolbar height even when tools are hidden, so it can return without covering the button.
+        val top = ((insets?.top ?: 0) + 58.dpToPx).toFloat()
+        val right = (host.width - (insets?.right ?: 0) - margin - buttonSize).toFloat().coerceAtLeast(left)
+        val bottom = (host.height - (insets?.bottom ?: 0) - 68.dpToPx - buttonSize).toFloat().coerceAtLeast(top)
+        return android.graphics.RectF(left, top, right, bottom)
+    }
+
+    private fun placeReaderTranslateButton(left: Float? = null, top: Float? = null) {
+        val button = readerTranslateButton ?: return
+        val bounds = readerTranslateBounds() ?: return
+        button.x = left?.coerceIn(bounds.left, bounds.right)
+            ?: readerButtonPosition(translationUiPrefs.getFloat("vnext_button_x", 1f), bounds.left, bounds.right)
+        button.y = top?.coerceIn(bounds.top, bounds.bottom)
+            ?: readerButtonPosition(translationUiPrefs.getFloat("vnext_button_y", 0f), bounds.top, bounds.bottom)
+    }
+
+    private fun rememberReaderTranslateButton() {
+        val button = readerTranslateButton ?: return
+        val bounds = readerTranslateBounds() ?: return
+        translationUiPrefs.edit()
+            .putFloat("vnext_button_x", readerButtonFraction(button.x, bounds.left, bounds.right, translationUiPrefs.getFloat("vnext_button_x", 1f)))
+            .putFloat("vnext_button_y", readerButtonFraction(button.y, bounds.top, bounds.bottom, translationUiPrefs.getFloat("vnext_button_y", 0f)))
+            .apply()
+    }
+
+    private fun showReaderTranslateActions() {
+        val entries = arrayOf(
+            getString(R.string.v6_translation_page),
+            getString(R.string.vnext_translate_reset),
+            getString(R.string.v6_translation_stop),
+        )
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setItems(entries) { _, index ->
+                when (index) {
+                    0 -> showCurrentPageTranslation()
+                    1 -> {
+                        translationUiPrefs.edit().remove("vnext_button_x").remove("vnext_button_y").apply()
+                        placeReaderTranslateButton()
+                    }
+                    2 -> {
+                        translationJob?.cancel()
+                        refreshReaderTranslateButton()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun refreshReaderTranslateButton() {
+        val button = readerTranslateButton ?: return
+        val key = translatedPage?.translationKey()
+        button.isVisible = key != null && translationUiPrefs.getBoolean("vnext_show_translation_button", true)
+        if (key == null) return
+        val progress = chapterTranslator.progress.value
+        val sameChapter = progress.chapterId == key.first
+        val result = progress.pageFor(key.first, key.second)
+        val busy = (visibleTranslationRequest == key && translationJob?.isActive == true) ||
+            (sameChapter && progress.running && result == null && visibleTranslationRequest == null)
+        val cached = result?.let { it.error == null && it.blocks.isNotEmpty() } == true
+        val active = cached && translationShown
+        val failed = result?.error != null ||
+            (sameChapter && !progress.running && result == null && lastVisiblePageFailed == key)
+        button.contentDescription = when {
+            busy -> getString(R.string.vnext_translate_working, if (sameChapter && progress.running) progress.message else "")
+            failed -> getString(R.string.vnext_translate_failed)
+            active -> getString(R.string.vnext_translate_show_original)
+            cached -> getString(R.string.vnext_translate_show_cached)
+            else -> getString(R.string.vnext_translate_page)
+        }
+        button.setColorFilter(when {
+            busy -> Color.rgb(255, 217, 122)
+            failed -> Color.rgb(255, 160, 172)
+            active -> Color.rgb(152, 255, 232)
+            translationUiPrefs.getBoolean("auto_translate", false) -> Color.rgb(138, 229, 255)
+            else -> Color.WHITE
+        })
+    }
+
+    private var lastVisiblePageFailed: Pair<Long, Int>? = null
+
+    private fun toggleVisiblePageTranslation() {
+        val page = translatedPage ?: return
+        val progress = chapterTranslator.progress.value
+        val result = progress.pageFor(page.chapter.chapter.id, page.index)
+        if (result?.error == null && result?.blocks?.isNotEmpty() == true) {
+            translationShown = !translationShown
+            refreshTranslationOverlays()
+            refreshTranslationBanner()
+            refreshReaderTranslateButton()
+            return
+        }
+        translationShown = true
+        requestVisibleTranslation(page, automatic = false)
+    }
 
     private fun startAutoTranslationIfConfigured(page: ReaderPage) {
-        if (!translationUiPrefs.getBoolean("auto_translate", false)) return
-        val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return
-        if (chapter.pages.isNullOrEmpty()) return
-        if (autoTranslationAttemptChapterId != chapter.chapter.id) {
-            autoTranslationAttemptChapterId = chapter.chapter.id
+        if (!translationShown || !translationUiPrefs.getBoolean("auto_translate", false)) return
+        val key = page.translationKey() ?: return
+        if (autoTranslationFailureChapter != key.first) {
+            autoTranslationFailureChapter = key.first
             autoTranslationAttempts = 0
-            autoTranslationLastPageIndex = -1
         }
-        val existing = chapterTranslator.progress.value
-        if (existing.chapterId == chapter.chapter.id &&
-            (existing.running || existing.translated.values.any { it.blocks.isNotEmpty() })
-        ) return
-        // If models are unavailable, do not retry on every swipe indefinitely.
-        if (autoTranslationAttempts >= 2 || autoTranslationLastPageIndex == page.index) return
-        autoTranslationAttempts++
-        autoTranslationLastPageIndex = page.index
+        // A model/detection failure must not retry indefinitely while scrolling.
+        if (autoTranslationAttempts >= 2 || lastAutoPage == key || visibleTranslationRequest == key) return
+        if (translationJob?.isActive == true && visibleTranslationRequest == null) return
+        val result = chapterTranslator.progress.value.pageFor(key.first, key.second)
+        if (result != null) return
+        lastAutoPage = key
+        requestVisibleTranslation(page, automatic = true)
+    }
+
+    private fun requestVisibleTranslation(page: ReaderPage, automatic: Boolean) {
+        val chapter = page.chapter
+        if (page.index !in (chapter.pages?.indices ?: IntRange.EMPTY)) return
+        val key = chapter.chapter.id to page.index
         val previous = translationJob
-        if (previous?.isActive == true) previous.cancel()
-        translationShown = true
-        lastTranslationLanguage = SourceTextLanguage.AUTO
+        if (previous?.isActive == true && visibleTranslationRequest == key) return
+        // Don't cancel an explicitly requested chapter translation on scroll.
+        if (automatic && previous?.isActive == true && visibleTranslationRequest == null) return
+        previous?.cancel()
+        lastVisiblePageFailed = null
+        visibleTranslationRequest = key
+        visibleTranslationAutomatic = automatic
         ensureTranslationUpdates()
-        translationJob = scope.launch {
-            previous?.join()
-            chapterTranslator.translateChapter(chapter, SourceTextLanguage.AUTO, page.index)
-            refreshTranslationBanner()
-            refreshTranslationOverlays()
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                // A cancelled waiter must still allow an older ML job to finish teardown
+                // before the next request opens models or publishes progress.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { previous?.join() }
+                if (automatic) kotlinx.coroutines.delay(300)
+                if (translatedPage?.translationKey() != key) return@launch
+                chapterTranslator.translateChapter(
+                    chapter,
+                    lastTranslationLanguage ?: SourceTextLanguage.AUTO,
+                    page.index,
+                    onlyVisiblePage = true,
+                )
+                if (chapterTranslator.progress.value.pageFor(key.first, key.second) == null) {
+                    lastVisiblePageFailed = key
+                    if (automatic && autoTranslationFailureChapter == key.first) autoTranslationAttempts++
+                }
+            } catch (e: IllegalArgumentException) {
+                lastVisiblePageFailed = key
+                if (automatic && autoTranslationFailureChapter == key.first) autoTranslationAttempts++
+            } catch (e: IllegalStateException) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastVisiblePageFailed = key
+                if (automatic && autoTranslationFailureChapter == key.first) autoTranslationAttempts++
+            } finally {
+                if (translationJob === coroutineContext[Job]) {
+                    visibleTranslationRequest = null
+                    visibleTranslationAutomatic = false
+                    refreshTranslationBanner()
+                    refreshTranslationOverlays()
+                    refreshReaderTranslateButton()
+                }
+            }
         }
+        translationJob = job
+        job.start()
+        refreshReaderTranslateButton()
     }
 
     private fun showTranslationDiagnostics() {
@@ -1180,7 +1363,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END,
-            ).apply { topMargin = 65.dpToPx; marginEnd = 12.dpToPx })
+            ).apply { topMargin = (if (BuildConfig.FLAVOR == "dev") 116 else 65).dpToPx; marginEnd = 12.dpToPx })
             translationBanner = view
         }
         chip.text = message
@@ -1388,6 +1571,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             progress = (100 * translationUiPrefs.getFloat("opacity", 0.83f)).toInt().coerceIn(45, 100) - 45
             contentDescription = "شفافية خلفية الترجمة"
         }
+        val showButton = androidx.appcompat.widget.SwitchCompat(this).apply {
+            setText(R.string.vnext_translate_show_button)
+            isChecked = translationUiPrefs.getBoolean("vnext_show_translation_button", true)
+        }
+        val reset = androidx.appcompat.widget.AppCompatButton(this).apply {
+            setText(R.string.vnext_translate_reset)
+            setOnClickListener {
+                translationUiPrefs.edit().remove("vnext_button_x").remove("vnext_button_y").apply()
+                placeReaderTranslateButton()
+            }
+        }
         val fields = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             val pad = 16.dpToPx
@@ -1396,6 +1590,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             addView(fontBar)
             addView(TextView(this@ReaderActivity).apply { text = "تعتيم الخلفية: من 45% إلى 100%" })
             addView(opacityBar)
+            if (BuildConfig.FLAVOR == "dev") {
+                addView(showButton)
+                addView(reset)
+            }
         }
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(R.string.v7_translation_appearance)
@@ -1404,8 +1602,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 translationUiPrefs.edit()
                     .putFloat("font_scale", (75 + fontBar.progress) / 100f)
                     .putFloat("opacity", (45 + opacityBar.progress) / 100f)
+                    .putBoolean("vnext_show_translation_button", showButton.isChecked)
                     .apply()
                 refreshTranslationOverlays()
+                refreshReaderTranslateButton()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -1416,6 +1616,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val language = lastTranslationLanguage ?: run { askChapterTranslationLanguage(); return }
         val previous = translationJob
         previous?.cancel()
+        visibleTranslationRequest = null
+        visibleTranslationAutomatic = false
         translationJob = scope.launch {
             previous?.join()
             try {
@@ -2579,7 +2781,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
         (page.chapter.pageLoader as? eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader)
             ?.focusOnPage(page.index)
+        val selectedKey = page.translationKey()
+        if (visibleTranslationRequest?.let { it != selectedKey } == true) translationJob?.cancel()
         translatedPage = page
+        refreshReaderTranslateButton()
         observePlusPage(page)
         startAutoTranslationIfConfigured(page)
         refreshTranslationBanner()

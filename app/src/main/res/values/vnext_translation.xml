@@ -1,0 +1,9 @@
+<resources>
+    <string name="vnext_translate_page">Translate this page</string>
+    <string name="vnext_translate_working">Translating page. %1$s</string>
+    <string name="vnext_translate_failed">Translation failed. Tap to retry.</string>
+    <string name="vnext_translate_show_original">Show original page</string>
+    <string name="vnext_translate_show_cached">Show cached translation</string>
+    <string name="vnext_translate_reset">Reset translation button position</string>
+    <string name="vnext_translate_show_button">Show floating translation button</string>
+</resources>

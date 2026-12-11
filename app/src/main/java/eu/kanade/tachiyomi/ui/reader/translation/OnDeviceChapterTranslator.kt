@@ -87,8 +87,8 @@ data class ChapterTranslationProgress(
     val translated: Map<Int, TranslatedReaderPage> = emptyMap(),
 ) {
     /** Page indexes repeat across chapters. Do not read this session using an index alone. */
-    internal fun pageFor(chapterId: Long, pageIndex: Int): TranslatedReaderPage? =
-        if (this.chapterId == chapterId) translated[pageIndex] else null
+    internal fun pageFor(chapterId: Long?, pageIndex: Int): TranslatedReaderPage? =
+        if (chapterId != null && this.chapterId == chapterId) translated[pageIndex] else null
 }
 
 /**
@@ -107,10 +107,16 @@ class OnDeviceChapterTranslator(context: Context) {
         language: SourceTextLanguage,
         currentPageIndex: Int = 0,
         retryFailedOnly: Boolean = false,
+        onlyVisiblePage: Boolean = false,
     ) {
         val pages = chapter.pages ?: error("صفحات الفصل غير جاهزة")
         check(pages.isNotEmpty()) { "لا توجد صفحات للترجمة" }
-        val previous = _progress.value.takeIf { retryFailedOnly && it.chapterId == chapter.chapter.id }
+        require(!onlyVisiblePage || currentPageIndex in pages.indices) { "الصفحة لم تجهز بعد" }
+        require(!onlyVisiblePage || !retryFailedOnly)
+        val previous = _progress.value.takeIf {
+            (onlyVisiblePage || retryFailedOnly) && it.chapterId == chapter.chapter.id
+        }
+        val previousLanguage = activeLanguage
         val retryIndices = previous?.translated?.filterValues { it.error != null }?.keys.orEmpty()
         if (retryFailedOnly && retryIndices.isEmpty()) return
         _progress.value = (previous ?: ChapterTranslationProgress()).copy(
@@ -124,17 +130,23 @@ class OnDeviceChapterTranslator(context: Context) {
             // A chapter can begin with a cover, credits or a wordless panel. Do not
             // mark auto-translation as broken just because the first page has no text.
             val source = if (language == SourceTextLanguage.AUTO) {
-                detectLanguageFromVisiblePages(pages, currentPageIndex)
+                if (onlyVisiblePage && previous?.translated?.values?.any(::hasReadableTranslation) == true) {
+                    previousLanguage
+                } else {
+                    detectLanguageFromVisiblePages(pages, currentPageIndex)
+                }
             } else language
             activeLanguage = source
             val disk = cache.read(chapter, source).filterValues { hasReadableTranslation(it) }
             // V9 could cache an empty OCR page as a successful translation. Do not
             // reuse those entries: the user must be able to retry the actual text.
-            val retained = previous?.translated?.filterValues { hasReadableTranslation(it) }.orEmpty() + disk
-            val ordered = if (retryFailedOnly) {
-                failedPageRetryOrder(pages.size, currentPageIndex, retryIndices)
-            } else {
-                translationPageOrder(pages.size, currentPageIndex).filterNot { it in retained }
+            // Prefer in-memory edits over older values from disk, never mix resolved languages.
+            val retained = disk + previous.takeIf { previousLanguage == source }
+                ?.translated?.filterValues { hasReadableTranslation(it) }.orEmpty()
+            val ordered = when {
+                onlyVisiblePage -> listOf(currentPageIndex).filterNot { it in retained }
+                retryFailedOnly -> failedPageRetryOrder(pages.size, currentPageIndex, retryIndices)
+                else -> translationPageOrder(pages.size, currentPageIndex).filterNot { it in retained }
             }
             _progress.value = _progress.value.copy(
                 translated = retained,
@@ -194,7 +206,11 @@ class OnDeviceChapterTranslator(context: Context) {
             val failures = _progress.value.failedPages
             _progress.value = _progress.value.copy(
                 running = false,
-                message = if (failures == 0) "اكتملت ترجمة الفصل" else "انتهت المعالجة؛ فشل $failures صفحات ويمكن إعادة المحاولة",
+                message = when {
+                    onlyVisiblePage && failures == 0 -> "انتهت معالجة الصفحة"
+                    failures == 0 -> "اكتملت ترجمة الفصل"
+                    else -> "انتهت المعالجة؛ فشل $failures صفحات ويمكن إعادة المحاولة"
+                },
             )
         } catch (e: CancellationException) {
             _progress.value = _progress.value.copy(running = false, message = "توقفت الترجمة")

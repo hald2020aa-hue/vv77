@@ -1,0 +1,9 @@
+<resources>
+    <string name="vnext_translate_page">ترجمة الصفحة الحالية</string>
+    <string name="vnext_translate_working">جارٍ ترجمة الصفحة. %1$s</string>
+    <string name="vnext_translate_failed">تعذرت الترجمة. اضغط لإعادة المحاولة.</string>
+    <string name="vnext_translate_show_original">إظهار الصفحة الأصلية</string>
+    <string name="vnext_translate_show_cached">إظهار الترجمة المحفوظة</string>
+    <string name="vnext_translate_reset">إعادة ضبط موضع زر الترجمة</string>
+    <string name="vnext_translate_show_button">إظهار زر الترجمة العائم</string>
+</resources>

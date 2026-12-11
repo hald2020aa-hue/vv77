@@ -16,6 +16,7 @@ class ChapterTranslationProgressTest {
         assertNull(previous.pageFor(17L, 2))
         assertNull(previous.pageFor(18L, 0))
         assertNull(previous.pageFor(18L, 1))
+        assertNull(previous.pageFor(null, 0))
         assertNull(ChapterTranslationProgress(translated = mapOf(0 to oldText)).pageFor(17L, 0))
     }
 }
