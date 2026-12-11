@@ -22,6 +22,13 @@ data class ReaderChapter(
 
     var requestedPage: Int = 0
 
+    /** A source can change the number of pages since the saved progress was recorded. */
+    fun pageForResume(): ReaderPage? {
+        val currentPages = pages ?: return null
+        val position = readerResumePosition(requestedPage, currentPages.size) ?: return null
+        return currentPages[position]
+    }
+
     private var references = 0
 
     fun ref() {

@@ -59,3 +59,9 @@ A chapter translation session used page index alone in multiple reader UI consum
 ## Conservative reconstruction on light gradients
 - In already detected bubbles, Smooth Gradient recovery estimates the light tinted background from the perimeter of the OCR region, then paints the estimated color only in bounded glyph runs. Masks with inconsistent edges, ambiguous chromatic differences, dark areas, or excessive coverage are rejected. The subtitle/panel fallback remains for arbitrary artwork; this is not general inpainting. Original manga pixels are never written back.
 - Cached masks optionally store one color per run and keep old single-color cache entries readable. Added synthetic tests for recovering smooth gradients and declining edge/artwork cases. Real manga samples and on-device visual inspection remain outstanding.
+
+
+## Reader position when reflowing or reopening
+- Paged and Webtoon readers share a defensive resume policy for stale progress after a source changes page counts. An unloaded or empty chapter cannot be indexed. Spread shifting also tolerates an adapter with no current item.
+- Switching into two-page mode now anchors on the selected page of the active chapter, not the slider value (which can refer to the trailing half). No progress fields, migrations, or incognito policy changed.
+- Regression fixtures exercise valid, negative, shortened and empty chapters. Verify real fold/unfold while moving between single and double spreads, and separately measure Webtoon intra-page scroll offset and zoom restoration; these are not covered by the new JVM tests.

@@ -2974,12 +2974,15 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
         if (doublePages) {
             // If we're moving from single to double, we want the current page to be the first page
-            val currentIndex =
-                binding.readerNav.pageSeekbar.value
-                    .roundToInt()
-            viewModel.getCurrentChapter()?.requestedPage = currentIndex
-            pViewer.hasMoved = false
-            pViewer.config.shiftDoublePage = shouldShiftDoublePages(currentIndex)
+            viewModel.getCurrentChapter()?.let { chapter ->
+                // The slider can represent the trailing page of a spread, not its reading anchor.
+                val visiblePage = translatedPage?.takeIf { it.chapter === chapter }
+                chapter.requestedPage = visiblePage?.index ?: chapter.chapter.last_page_read
+                chapter.pageForResume()?.let { page ->
+                    pViewer.hasMoved = false
+                    pViewer.config.shiftDoublePage = shouldShiftDoublePages(page.index)
+                }
+            }
         }
         viewModel.state.value.viewerChapters?.let {
             pViewer.setChaptersDoubleShift(it)

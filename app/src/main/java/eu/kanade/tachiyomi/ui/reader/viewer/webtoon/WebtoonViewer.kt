@@ -307,8 +307,8 @@ class WebtoonViewer(
 
         if (recycler.isGone) {
             Timber.d("Recycler first layout")
-            val pages = chapters.currChapter.pages ?: return
-            moveToPage(pages[min(chapters.currChapter.requestedPage, pages.lastIndex)])
+            val page = chapters.currChapter.pageForResume() ?: return
+            moveToPage(page)
             recycler.isVisible = true
         }
     }
