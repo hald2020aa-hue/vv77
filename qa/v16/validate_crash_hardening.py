@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 R=Path(__file__).resolve().parents[2]
 def read(p): return (R/p).read_text(encoding="utf-8")
 reader=read("app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderActivity.kt")
@@ -7,7 +8,7 @@ down=read("app/src/main/java/eu/kanade/tachiyomi/data/download/Downloader.kt")
 handler=read("app/src/main/java/eu/kanade/tachiyomi/crash/GlobalExceptionHandler.kt")
 checks={
 "reader launch extras safe": 'intent.extras!!.getLong("manga"' not in reader and 'intent.getLongExtra("manga", -1L)' in reader,
-"translation chapter checked": "val chapter = viewModel.state.value.viewerChapters?.currChapter ?: run {" in reader and "translateChapter(chapter, languages[selected]" in reader,
+"translation chapter checked": "val chapter = viewModel.state.value.viewerChapters?.currChapter ?: run {" in reader and bool(re.search(r"translateChapter\(\s*chapter,\s*languages\[selected\]", reader)),
 "reader mode nullable-safe": "viewModel.manga?.readingModeType!!" not in reader,
 "tracking bitmap config nullable-safe": "bitmap.config!!" not in reader and "bitmap.config ?: Bitmap.Config.ARGB_8888" in reader,
 "browser manga nullable-safe": "viewModel.manga!!.title" not in reader and "val mangaTitle = viewModel.manga?.title ?: return" in reader,

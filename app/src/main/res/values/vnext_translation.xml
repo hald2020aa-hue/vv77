@@ -63,4 +63,7 @@
     <string name="vnext_translation_cache_partial">Some temporary results could not be removed.</string>
     <string name="vnext_reader_compact_seekbar">Keep page slider at the bottom</string>
     <string name="vnext_reader_compact_seekbar_summary">Avoid the vertical slider covering the side of the page.</string>
+    <string name="vnext_download_existing_blocked">An existing chapter was protected. No files were replaced.</string>
+    <string name="vnext_download_incomplete">Some chapter pages are missing or incomplete. Retry to keep downloaded pages and fetch the rest.</string>
+    <string name="vnext_download_finalize_failed">Could not finalize the chapter. The temporary download was kept.</string>
 </resources>

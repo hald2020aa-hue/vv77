@@ -63,4 +63,7 @@
     <string name="vnext_translation_cache_partial">تعذّر مسح بعض النتائج المؤقتة.</string>
     <string name="vnext_reader_compact_seekbar">شريط الصفحات أسفل القارئ</string>
     <string name="vnext_reader_compact_seekbar_summary">استبدل الشريط الجانبي بشريط سفلي حتى لا يحجب جانب الصفحة.</string>
+    <string name="vnext_download_existing_blocked">تمت حماية مجلد الفصل أو ملفه الموجود. لم تُستبدل الملفات.</string>
+    <string name="vnext_download_incomplete">بعض صفحات الفصل ناقصة أو لم يكتمل تنزيلها. أعد المحاولة للاحتفاظ بالصفحات السليمة وجلب الباقي.</string>
+    <string name="vnext_download_finalize_failed">تعذّر إنهاء تنزيل الفصل. بقيت الملفات المؤقتة محفوظة.</string>
 </resources>

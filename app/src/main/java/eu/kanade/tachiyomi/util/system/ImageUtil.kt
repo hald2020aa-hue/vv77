@@ -623,14 +623,19 @@ object ImageUtil {
 
                 FileOutputStream(splitPath).use { outputStream ->
                     val splitBitmap = bitmapRegionDecoder.decodeRegion(region, options)
-                    splitBitmap.compress(Bitmap.CompressFormat.JPEG, 100, outputStream)
-                    splitBitmap.recycle()
+                    try {
+                        check(splitBitmap.compress(Bitmap.CompressFormat.JPEG, 100, outputStream)) {
+                            "Could not encode split image"
+                        }
+                    } finally {
+                        splitBitmap.recycle()
+                    }
                 }
                 Timber.d(
                     "Success: Split #${splitData.index + 1} with topOffset=${splitData.topOffset} height=${splitData.splitHeight} bottomOffset=${splitData.bottomOffset}",
                 )
             }
-            imageFile.delete()
+            check(imageFile.delete()) { "Could not replace original with completed segments" }
             true
         } catch (e: Exception) {
             // Image splits were not successfully saved so delete them and keep the original image

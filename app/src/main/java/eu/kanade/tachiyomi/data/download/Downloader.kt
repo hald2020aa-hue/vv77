@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.DownloadQueue
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.preference.PreferencesHelper
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.SourceManager
 import eu.kanade.tachiyomi.source.UnmeteredSource
 import eu.kanade.tachiyomi.source.model.Page
@@ -366,8 +367,10 @@ class Downloader(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 Timber.e(e)
+                download.stopTransferRate()
+                download.status = Download.State.ERROR
                 notifier.onError(e.message)
-                stop()
+                withContext(NonCancellable + Dispatchers.Main) { completeDownload(download) }
             }
         }
 
@@ -505,6 +508,21 @@ class Downloader(
      * @param download the chapter to be downloaded.
      */
     private suspend fun downloadChapter(download: Download) {
+        val existing = provider.findChapterDir(download.chapter, download.manga, download.source)
+        if (existing != null) {
+            // Never overwrite a completed location, including legacy names or another archive mode.
+            val nonempty = if (existing.isDirectory) existing.listFiles().orEmpty().any {
+                it.isFile && it.length() > 0 && it.name.orEmpty() != NOMEDIA_FILE
+            } else existing.isFile && existing.length() > 0
+            if (nonempty) {
+                existing.name?.removeSuffix(".cbz")?.let { cache.addChapter(it, download.manga) }
+                download.status = Download.State.DOWNLOADED
+            } else {
+                download.status = Download.State.ERROR
+                notifier.onError(context.getString(R.string.vnext_download_existing_blocked), download.manga.title)
+            }
+            return
+        }
         val mangaDir = provider.getMangaDir(download.manga, download.source)
 
         val availSpace = DiskUtil.getAvailableStorageSpace(mangaDir)
@@ -639,35 +657,26 @@ class Downloader(
         // Try to find the image file
         val imageFile = tmpDir.listFiles()?.find { file ->
             val name = file.name ?: return@find false
-            name.startsWith("$filename.") || name.startsWith("${filename}__001")
+            file.isFile && ChapterDownloadIntegrity.pageNumber(name) == page.number &&
+                (name.startsWith("$filename.") || name.startsWith("${filename}__"))
         }
 
         val chapName = download.chapter.preferredChapterName(context, download.manga, preferences)
         try {
             // If the image is already downloaded, do nothing. Otherwise download from network
-            val file =
-                when {
-                    imageFile != null -> imageFile
-                    chapterCache.isImageInCache(imageUrl) ->
-                        moveImageFromCache(
-                            chapterCache.getImageFile(
-                                imageUrl,
-                            ),
-                            tmpDir,
-                            filename,
-                        )
-                    else -> downloadImage(page, download, tmpDir, filename)
-                }
-
-            // A previously cached file or extension response may contain HTML or
-            // truncated data despite having a .jpg name. Never mark it as downloaded.
-            if (ImageUtil.findImageType { file.openInputStream() } == null) {
-                file.delete()
-                throw IOException("Downloaded page is not a recognized image")
+            val readyFile = imageFile?.takeIf {
+                it.length() > 0 && ImageUtil.findImageType { it.openInputStream() } != null
             }
+            if (imageFile != null && readyFile == null && !imageFile.delete()) {
+                throw IOException("Could not remove the invalid temporary page")
+            }
+            val fromReaderCache = if (readyFile == null && chapterCache.isImageInCache(imageUrl)) {
+                moveImageFromCache(chapterCache.getImageFile(imageUrl), tmpDir, filename)
+            } else null
+            val file = readyFile ?: fromReaderCache ?: downloadImage(page, download, tmpDir, filename)
 
-            // When the page is ready, set page path, progress (just in case) and status
-            val success = splitTallImageIfNeeded(page, tmpDir)
+            // When the page is ready, set page path, progress (just in case) and status.
+            val success = splitTallImageIfNeeded(page, file)
             if (!success) {
                 notifier.onError(
                     context.getString(R.string.download_notifier_split_failed),
@@ -709,7 +718,10 @@ class Downloader(
                 download.source.getImage(page).use {
                     // Track bytes from the actual HTTP response as each chunk arrives.
                     // Do not infer a total chapter size from a single image's Content-Length.
+                    if (!it.isSuccessful || it.code == 206) throw HttpException(it.code)
+                    val expectedBytes = it.body.contentLength()
                     val sourceStream = it.body.byteStream()
+                    var received = 0L
                     file.openOutputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
@@ -718,11 +730,15 @@ class Downloader(
                             if (read < 0) break
                             currentCoroutineContext().ensureActive()
                             output.write(buffer, 0, read)
+                            received += read
                             download.addReceivedBytes(read.toLong())
                         }
                         output.flush()
                     }
                     currentCoroutineContext().ensureActive()
+                    if (!ChapterDownloadIntegrity.completeTransfer(expectedBytes, received)) {
+                        throw IOException("Incomplete chapter page transfer")
+                    }
                     download.addReceivedBytes(0, force = true)
                     val extension = getImageExtension(file)
                     if (!file.renameTo("$filename.$extension")) {
@@ -738,7 +754,7 @@ class Downloader(
             // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
             .retryWhen { cause, attempt ->
                 if (cause is CancellationException) throw cause
-                if (attempt < 3) {
+                if (attempt < 3 && (cause is IOException || cause is HttpException && ChapterDownloadIntegrity.retryableHttp(cause.code))) {
                     delay((2L shl attempt.toInt()).seconds)
                     true
                 } else {
@@ -754,21 +770,29 @@ class Downloader(
      * @param tmpDir the temporary directory of the download.
      * @param filename the filename of the image.
      */
-    private fun moveImageFromCache(
-        cacheFile: File,
-        tmpDir: UniFile,
-        filename: String,
-    ): UniFile {
+    private fun moveImageFromCache(cacheFile: File, tmpDir: UniFile, filename: String): UniFile? {
+        if (!cacheFile.isFile || cacheFile.length() <= 0) return null
+        val extension = try { ImageUtil.findImageType { cacheFile.inputStream() } } catch (_: IOException) { null }
+            ?: return null
+        val expected = cacheFile.length()
         val tmpFile = tmpDir.createFile("$filename.tmp")
-        cacheFile.inputStream().use { input ->
-            tmpFile.openOutputStream().use { output ->
-                input.copyTo(output)
+        var committed = false
+        try {
+            val bytes = cacheFile.inputStream().use { input ->
+                tmpFile.openOutputStream().use { output -> input.copyTo(output) }
+            }
+            if (!ChapterDownloadIntegrity.completeTransfer(expected, bytes)) return null
+            if (!tmpFile.renameTo("$filename.${extension.extension}")) return null
+            committed = true
+            // The reader cache is independent; eviction remains its responsibility.
+            return tmpFile
+        } catch (_: IOException) {
+            return null
+        } finally {
+            if (!committed && tmpFile.exists() && !tmpFile.delete()) {
+                throw IOException("Could not remove the unfinished temporary copy")
             }
         }
-        val extension = ImageUtil.findImageType { cacheFile.inputStream() } ?: return tmpFile
-        tmpFile.renameTo("$filename.${extension.extension}")
-        cacheFile.delete()
-        return tmpFile
     }
 
     /** Determine the actual image format from bytes, not a possibly incorrect HTTP header. */
@@ -778,24 +802,10 @@ class Downloader(
         return imageType.extension
     }
 
-    private fun splitTallImageIfNeeded(
-        page: Page,
-        tmpDir: UniFile,
-    ): Boolean {
-        if (!preferences.splitTallImages().get()) return true
-
-        val filename = String.format("%03d", page.number)
-        val imageFile =
-            tmpDir.listFiles()?.firstNotNullOfOrNull { file ->
-                file.takeIf { it.name?.startsWith(filename) == true }
-            } ?: throw IOException(context.getString(R.string.download_notifier_split_page_not_found, page.number))
-        val imageFilePath =
-            imageFile.filePath
-                ?: throw IOException(context.getString(R.string.download_notifier_split_page_not_found, page.number))
-
-        // Check if the original page was previously split before then skip.
-        if (imageFile.name?.contains("__") == true) return true
-
+    private fun splitTallImageIfNeeded(page: Page, imageFile: UniFile): Boolean {
+        if (!preferences.splitTallImages().get() || imageFile.name?.contains("__") == true) return true
+        val imageFilePath = imageFile.filePath
+            ?: throw IOException(context.getString(R.string.download_notifier_split_page_not_found, page.number))
         return try {
             ImageUtil.splitTallImage(imageFile, imageFilePath)
         } catch (e: Exception) {
@@ -818,39 +828,23 @@ class Downloader(
         tmpDir: UniFile,
         dirname: String,
     ) {
-        // Page list hasn't been initialized
-        val downloadPageCount = download.pages?.size ?: return
-        // Ensure that all pages has been downloaded
-        if (download.downloadedImages < downloadPageCount) return
-        // Ensure that the chapter folder has all the pages
-        val downloadedImagesCount =
-            tmpDir.listFiles().orEmpty().count {
-                val fileName = it.name.orEmpty()
-                when {
-                    fileName == NOMEDIA_FILE -> false
-                    fileName.endsWith(".tmp") -> false
-                    // Only count the first split page and not the others
-                    fileName.contains("__") && !fileName.endsWith("__001.jpg") -> false
-                    else -> true
-                }
-            }
-
-        download.status =
-            if (downloadedImagesCount == downloadPageCount) {
-                // Only rename the directory if it's downloaded
-                if (preferences.saveChaptersAsCBZ().get()) {
-                    archiveChapter(mangaDir, dirname, tmpDir, download.manga, download.chapter)
-                } else {
-                    tmpDir.renameTo(dirname)
-                }
-                cache.addChapter(dirname, download.manga)
-
-                DiskUtil.createNoMediaFile(tmpDir, context)
-
-                Download.State.DOWNLOADED
-            } else {
-                Download.State.ERROR
-            }
+        val count = download.pages?.size ?: 0
+        val files = tmpDir.listFiles().orEmpty().filter { it.isFile }.map { it.name.orEmpty() to it.length() }
+        if (!ChapterDownloadIntegrity.completeSet(count, download.downloadedImages, files)) {
+            // Returning in DOWNLOADING would strand the source in the scheduler.
+            throw IOException(context.getString(R.string.vnext_download_incomplete))
+        }
+        if (provider.findChapterDir(download.chapter, download.manga, download.source) != null) {
+            throw IOException(context.getString(R.string.vnext_download_existing_blocked))
+        }
+        if (preferences.saveChaptersAsCBZ().get()) {
+            archiveChapter(mangaDir, dirname, tmpDir, download.manga, download.chapter)
+        } else {
+            DiskUtil.createNoMediaFile(tmpDir, context)
+            if (!tmpDir.renameTo(dirname)) throw IOException(context.getString(R.string.vnext_download_finalize_failed))
+        }
+        cache.addChapter(dirname, download.manga)
+        download.status = Download.State.DOWNLOADED
     }
 
     /**
