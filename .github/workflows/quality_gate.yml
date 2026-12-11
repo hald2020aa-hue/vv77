@@ -40,32 +40,60 @@ jobs:
           java-version: 21
       - name: Configure Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Restore persistent V19-compatible signing key when configured
+      - name: Select and restore the signing key
         shell: bash
         env:
+          VNEXT_PINNED_FINGERPRINT: ${{ github.ref == 'refs/heads/feature/ultimate-plus-vnext-smart-translation' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.VNEXT_PERMANENT_SIGNER_SHA256 || '' }}
+          VNEXT_PERMANENT_KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/feature/ultimate-plus-vnext-smart-translation' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.VNEXT_PERMANENT_KEYSTORE_BASE64 || '' }}
+          VNEXT_PERMANENT_PASSWORD: ${{ github.ref == 'refs/heads/feature/ultimate-plus-vnext-smart-translation' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.VNEXT_PERMANENT_PASSWORD || '' }}
           JH_UPDATE_KEYSTORE_BASE64: ${{ secrets.JH_UPDATE_KEYSTORE_BASE64 }}
           JH_UPDATE_STORE_PASSWORD: ${{ secrets.JH_UPDATE_STORE_PASSWORD }}
           JH_UPDATE_KEY_ALIAS: ${{ secrets.JH_UPDATE_KEY_ALIAS }}
           JH_UPDATE_KEY_PASSWORD: ${{ secrets.JH_UPDATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "${VNEXT_UPDATE_FINGERPRINT:-}" || -n "${VNEXT_INSTALLED_VERSION_CODE:-}" ]]; then
+          expected="${VNEXT_UPDATE_FINGERPRINT:-}"
+          minimum="${VNEXT_INSTALLED_VERSION_CODE:-}"
+          if [[ -z "${VNEXT_PINNED_FINGERPRINT:-}" &&
+                ( -n "${VNEXT_PERMANENT_KEYSTORE_BASE64:-}" || -n "${VNEXT_PERMANENT_PASSWORD:-}" ) ]]; then
+            echo "::error::Permanent signing setup is incomplete; pin the owner's verified public fingerprint first."
+            exit 1
+          fi
+          if [[ -n "${VNEXT_PINNED_FINGERPRINT:-}" ]]; then
+            if [[ -n "$expected" && "${expected,,}" != "${VNEXT_PINNED_FINGERPRINT,,}" ]]; then
+              echo "::error::Requested signer differs from the pinned permanent VNEXT signer."
+              exit 1
+            fi
+            expected="$VNEXT_PINNED_FINGERPRINT"
+            minimum="${minimum:-117}"
+            # Never fall back to the previous or temporary signer once VNEXT has a pinned identity.
+            JH_UPDATE_KEYSTORE_BASE64="${VNEXT_PERMANENT_KEYSTORE_BASE64:-}"
+            JH_UPDATE_STORE_PASSWORD="${VNEXT_PERMANENT_PASSWORD:-}"
+            JH_UPDATE_KEY_ALIAS="manga-virus-vnext"
+            JH_UPDATE_KEY_PASSWORD="${VNEXT_PERMANENT_PASSWORD:-}"
+          fi
+          if [[ -n "$expected" || -n "$minimum" ]]; then
             if [[ "$GITHUB_REF" != "refs/heads/feature/ultimate-plus-vnext-smart-translation" ||
-                  ! "${VNEXT_UPDATE_FINGERPRINT:-}" =~ ^[A-Fa-f0-9]{64}$ ||
-                  ! "${VNEXT_INSTALLED_VERSION_CODE:-}" =~ ^[1-9][0-9]{0,18}$ ]]; then
-              echo "::error::Use the VNEXT branch and enter the installed APK's verified public fingerprint and versionCode."
+                  ! "$expected" =~ ^[A-Fa-f0-9]{64}$ ||
+                  ! "$minimum" =~ ^[1-9][0-9]{0,18}$ ]]; then
+              echo "::error::Use the VNEXT branch and enter the verified public fingerprint and versionCode."
               exit 1
             fi
             if [[ -z "${JH_UPDATE_KEYSTORE_BASE64:-}" || -z "${JH_UPDATE_STORE_PASSWORD:-}" || -z "${JH_UPDATE_KEY_ALIAS:-}" || -z "${JH_UPDATE_KEY_PASSWORD:-}" ]]; then
-              echo "::error::Original signing key is not configured. No update APK will be published."
+              echo "::error::The required matching signing key is not configured. No update APK will be published."
               exit 1
             fi
+            {
+              printf 'VNEXT_UPDATE_FINGERPRINT=%s\n' "$expected"
+              printf 'VNEXT_INSTALLED_VERSION_CODE=%s\n' "$minimum"
+            } >> "$GITHUB_ENV"
           fi
           if [[ -z "${JH_UPDATE_KEYSTORE_BASE64:-}" || -z "${JH_UPDATE_STORE_PASSWORD:-}" || -z "${JH_UPDATE_KEY_ALIAS:-}" || -z "${JH_UPDATE_KEY_PASSWORD:-}" ]]; then
             echo "::warning::Using temporary CI debug signing for isolated development APK."
             exit 0
           fi
           KEYSTORE="$RUNNER_TEMP/jh-update-keystore.jks"
+          umask 077
           printf '%s' "$JH_UPDATE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           test -s "$KEYSTORE"
           {
@@ -76,6 +104,8 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Check XML resources and reading activity SQL
         run: python3 qa/static_integration_checks.py
+      - name: Verify VNEXT signing policy and setup
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s qa/vnext -v
       - name: Verify enhanced UI resources and screen wiring
         run: python3 qa/enhanced/validate_ui.py
       - name: Validate J2K Enhanced visual resources and bindings
@@ -140,7 +170,7 @@ jobs:
             grep -F "application-label:'فيروس مانجا'" "$RUNNER_TEMP/neon-badging.txt"
           fi
           if [[ -n "${JH_UPDATE_STORE_FILE:-}" ]]; then
-            echo "Persistent V19-compatible signing certificate verified."
+            echo "Configured signing certificate verified."
           else
             echo "Temporary CI debug certificate verified."
           fi
@@ -155,7 +185,7 @@ jobs:
       - name: Upload development or verified signing APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.vnext_update_fingerprint != '' && 'Manga-Virus-VNEXT-checked-signing-ARM64' || ((github.ref == 'refs/heads/design/final-five' || github.ref == 'refs/heads/design/neon-reference-refined') && 'Manga-Virus-Neon-Reference-ARM64' || 'app-dev-arm64-v8a-debug.apk') }}
+          name: ${{ env.VNEXT_UPDATE_FINGERPRINT != '' && 'Manga-Virus-VNEXT-checked-signing-ARM64' || ((github.ref == 'refs/heads/design/final-five' || github.ref == 'refs/heads/design/neon-reference-refined') && 'Manga-Virus-Neon-Reference-ARM64' || 'app-dev-arm64-v8a-debug.apk') }}
           path: app/build/outputs/apk/dev/debug/app-dev-arm64-v8a-debug.apk
           if-no-files-found: error
 
