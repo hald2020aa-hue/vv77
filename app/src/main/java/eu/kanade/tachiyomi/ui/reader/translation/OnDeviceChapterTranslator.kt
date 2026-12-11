@@ -11,6 +11,7 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -273,15 +274,17 @@ class OnDeviceChapterTranslator(
         pages: List<ReaderPage>, currentPageIndex: Int,
     ): SourceTextLanguage {
         var lastError: Throwable? = null
+        val timedOutCandidates = mutableSetOf<SourceTextLanguage>()
         for (index in languageDetectionSampleOrder(pages.size, currentPageIndex)) {
             coroutineContext.ensureActive()
             try {
-                return detectLanguage(pages[index])
+                return detectLanguage(pages[index], timedOutCandidates)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
             }
+            if (timedOutCandidates.size == SourceTextLanguage.entries.size - 1) break
         }
         val detail = lastError?.message?.take(100)?.let { " ($it)" }.orEmpty()
         error("لم يُعثر على لغة واضحة في الصفحات القريبة$detail؛ اختر لغة النص يدويًا")
@@ -289,31 +292,38 @@ class OnDeviceChapterTranslator(
 
     /** Detect text using a bounded number of OCR tiles, so extra-tall Webtoon
      * pages are never reduced to unreadable thumbnail-width strips. */
-    private suspend fun detectLanguage(page: ReaderPage): SourceTextLanguage {
+    private suspend fun detectLanguage(
+        page: ReaderPage,
+        timedOutCandidates: MutableSet<SourceTextLanguage>,
+    ): SourceTextLanguage {
         var best: SourceTextLanguage? = null
         var bestScore = 0
-        scanOcrFrames(page, maxFrames = 3) { bitmap, _ ->
-            val input = InputImage.fromBitmap(bitmap, 0)
+        scanOcrFrames(page, maxFrames = 3) { bitmap, _, lifetime ->
             for (candidate in SourceTextLanguage.entries.filter { it != SourceTextLanguage.AUTO }) {
                 coroutineContext.ensureActive()
-                val recognizer = candidate.recognizer()
+                if (candidate in timedOutCandidates) continue
                 try {
-                    val output = withTimeout(20_000L) { recognizer.process(input).awaitTask() }
+                    val output = withTimeoutOrNull(20_000L) {
+                        processOcr(candidate.recognizer(), bitmap, lifetime, closeRecognizer = true)
+                    }
+                    if (output == null) {
+                        timedOutCandidates += candidate
+                        continue
+                    }
                     val detected = recognizeTextScript(output.text)
                     val score = if (detected == candidate) {
                         output.text.length.coerceAtMost(1_000) + 100
                     } else 0
                     if (score > bestScore) { best = candidate; bestScore = score }
                 } catch (e: CancellationException) {
-                    throw e
+                    // A cancelled Google Task is not cancellation of the reader session.
+                    coroutineContext.ensureActive()
                 } catch (_: Exception) {
                     // A missing OCR language model must not abort the other scripts.
-                } finally {
-                    recognizer.close()
                 }
             }
             // Enough readable text to choose a model; skip unnecessary OCR tiles.
-            bestScore < 120
+            bestScore < 120 && timedOutCandidates.size < SourceTextLanguage.entries.size - 1
         }
         return best ?: error("تعذر تحديد لغة النص في هذه الصفحة")
     }
@@ -326,8 +336,8 @@ class OnDeviceChapterTranslator(
         respectSavedEdits: Boolean,
     ): TranslatedReaderPage {
         val blocks = mutableListOf<TranslatedTextBlock>()
-        scanOcrFrames(page) { bitmap, slice ->
-            val recognized = recognizeVnextTile(recognizer, bitmap)
+        scanOcrFrames(page) { bitmap, slice, lifetime ->
+            val recognized = recognizeVnextTile(recognizer, bitmap, lifetime)
             val valid = recognized.textBlocks.mapNotNull { b ->
                 val bounds = b.boundingBox ?: return@mapNotNull null
                 val verticalCjk = (activeLanguage == SourceTextLanguage.JAPANESE ||
@@ -432,27 +442,56 @@ class OnDeviceChapterTranslator(
         }
     }
 
+    /** Keep decoded input alive until ML Kit finishes, even if our coroutine stops waiting. */
+    private suspend fun processOcr(
+        recognizer: TextRecognizer,
+        bitmap: Bitmap,
+        lifetime: OcrInputLifetime,
+        closeRecognizer: Boolean = false,
+    ): Text {
+        lifetime.retain()
+        val task = try {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+        } catch (e: Throwable) {
+            try {
+                if (closeRecognizer) recognizer.close()
+            } finally {
+                lifetime.release()
+            }
+            throw e
+        }
+        task.addOnCompleteListener {
+            try {
+                if (closeRecognizer) recognizer.close()
+            } finally {
+                lifetime.release()
+            }
+        }
+        return task.awaitTask()
+    }
+
     /** Retry poor OCR only when luminance has a useful, narrow range. Keep exact OCR geometry. */
-    private suspend fun recognizeVnextTile(recognizer: TextRecognizer, bitmap: Bitmap): com.google.mlkit.vision.text.Text {
-        val original = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+    private suspend fun recognizeVnextTile(
+        recognizer: TextRecognizer,
+        bitmap: Bitmap,
+        lifetime: OcrInputLifetime,
+    ): Text {
+        val original = processOcr(recognizer, bitmap, lifetime)
         val baseline = scoreVnextOcr(original.text)
         if (!baseline.shouldRetry) return original
         return withContext(Dispatchers.Default) {
             val enhanced = contrastCopyForOcr(bitmap) ?: return@withContext original
-            var submitted = false
+            val enhancementLifetime = OcrInputLifetime(enhanced::recycle)
             try {
-                val task = recognizer.process(InputImage.fromBitmap(enhanced, 0))
-                task.addOnCompleteListener { enhanced.recycle() }
-                submitted = true
-                val result = task.awaitTask()
+                val result = processOcr(recognizer, enhanced, enhancementLifetime)
                 if (baseline.improvedBy(scoreVnextOcr(result.text))) result else original
             } catch (e: CancellationException) {
-                throw e
+                coroutineContext.ensureActive()
+                original
             } catch (_: Exception) {
                 original
             } finally {
-                // A cancelled coroutine does not cancel the underlying Google Task.
-                if (!submitted) enhanced.recycle()
+                enhancementLifetime.release()
             }
         }
     }
@@ -497,7 +536,7 @@ class OnDeviceChapterTranslator(
     private suspend fun scanOcrFrames(
         page: ReaderPage,
         maxFrames: Int = Int.MAX_VALUE,
-        process: suspend (Bitmap, OcrTileSlice) -> Boolean,
+        process: suspend (Bitmap, OcrTileSlice, OcrInputLifetime) -> Boolean,
     ) {
         awaitPage(page)
         val open = page.stream ?: error("لا تتوفر صورة الصفحة ${page.number}")
@@ -532,8 +571,9 @@ class OnDeviceChapterTranslator(
                             decoder.decodeRegion(Rect(0, slice.start, wide, slice.end),
                                 BitmapFactory.Options().apply { inSampleSize = sampleSize })
                         } ?: error("تعذر قراءة جزء من صفحة المانهوا")
-                        try { if (!process(bitmap, slice)) break }
-                        finally { bitmap.recycle() }
+                        val lifetime = OcrInputLifetime(bitmap::recycle)
+                        try { if (!process(bitmap, slice, lifetime)) break }
+                        finally { lifetime.release() }
                     }
                 } finally {
                     // Cleanup must run even after the user cancels translation;
@@ -547,8 +587,9 @@ class OnDeviceChapterTranslator(
         // Normal pages and image formats without region decoding use V9's
         // conservative, memory-bounded path.
         val bitmap = withContext(Dispatchers.IO) { decodeForOcr(page) }
-        try { process(bitmap, OcrTileSlice(0, tall, 0, tall, wide, tall)) }
-        finally { bitmap.recycle() }
+        val lifetime = OcrInputLifetime(bitmap::recycle)
+        try { process(bitmap, OcrTileSlice(0, tall, 0, tall, wide, tall), lifetime) }
+        finally { lifetime.release() }
     }
 
     private fun classifyTranslationError(e: Throwable): String {
