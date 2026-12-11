@@ -19,6 +19,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderBubbleOverlayView
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicTypography
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.TranslatedTextBlock
 import eu.kanade.tachiyomi.ui.reader.translation.V9SpreadGeometry
@@ -105,13 +106,14 @@ open class ReaderPageImageView
             opacity: Float,
             fontScale: Float,
             mode: ReaderTranslationMode = ReaderTranslationMode.LEGACY,
+            typography: ReaderArabicTypography = ReaderArabicTypography(),
         ) {
             val overlay = translationOverlay ?: ReaderBubbleOverlayView(context) { pageView }.also {
                 translationOverlay = it
                 addView(it, MATCH_PARENT, MATCH_PARENT)
             }
             overlay.bringToFront()
-            overlay.update(blocks, visible, opacity, fontScale, mode)
+            overlay.update(blocks, visible, opacity, fontScale, mode, typography)
         }
 
 

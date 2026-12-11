@@ -17,4 +17,20 @@
     <string name="vnext_panel_original">Original only</string>
     <string name="vnext_panel_edit">Correct</string>
     <string name="vnext_panel_hide">Hide</string>
+    <string name="vnext_glossary">Glossary for this source</string>
+    <string name="vnext_glossary_add">Add term</string>
+    <string name="vnext_glossary_source">Original term</string>
+    <string name="vnext_glossary_machine">Current Arabic rendering (for sentences)</string>
+    <string name="vnext_glossary_preferred">Preferred Arabic rendering</string>
+    <string name="vnext_translation_private">Edits are not saved in private reading.</string>
+    <string name="vnext_translation_save">Save</string>
+    <string name="vnext_translation_remove">Remove</string>
+    <string name="vnext_translation_restore">Undo this correction</string>
+    <string name="vnext_translation_save_failed">Could not save this edit.</string>
+    <string name="vnext_translation_required">Required</string>
+    <string name="vnext_typography">Arabic text layout</string>
+    <string name="vnext_typography_serif">Use serif font (system fallback)</string>
+    <string name="vnext_typography_bold">Bold text</string>
+    <string name="vnext_typography_right">Align Arabic right</string>
+    <string name="vnext_typography_spacing">Line spacing</string>
 </resources>

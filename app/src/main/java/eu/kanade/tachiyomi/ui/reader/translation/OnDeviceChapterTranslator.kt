@@ -201,7 +201,13 @@ class OnDeviceChapterTranslator(context: Context) {
                 if (hasReadableTranslation(translated)) {
                     // Cache only real translated text; never cache a wordless/failed
                     // OCR result as if the Arabic overlay were already complete.
-                    try { cache.write(chapter, source, results) } catch (_: Exception) { }
+                    try {
+                        cache.write(chapter, source, results)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A cache-write failure must not stop in-memory reading.
+                    }
                 }
             }
             val failures = _progress.value.failedPages

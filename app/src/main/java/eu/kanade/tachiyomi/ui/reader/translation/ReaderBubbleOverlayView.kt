@@ -31,6 +31,8 @@ class ReaderBubbleOverlayView(
     private var backgroundOpacity = 0.83f
     private var fontScale = 1f
     private var mode = ReaderTranslationMode.LEGACY
+    private var typography = ReaderArabicTypography()
+    private var arabicTypeface = android.graphics.Typeface.DEFAULT
     private val erasePaint = Paint().apply { isAntiAlias = false }
     private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(246, 18, 26, 40) }
     private val scaledDensity = resources.displayMetrics.scaledDensity
@@ -56,9 +58,17 @@ class ReaderBubbleOverlayView(
     fun update(
         translated: List<TranslatedTextBlock>?, show: Boolean, opacity: Float, scale: Float,
         displayMode: ReaderTranslationMode = ReaderTranslationMode.LEGACY,
+        textStyle: ReaderArabicTypography = ReaderArabicTypography(),
     ) {
         blocks = translated.orEmpty()
         mode = displayMode
+        if (typography != textStyle) {
+            typography = textStyle
+            arabicTypeface = android.graphics.Typeface.create(
+                textStyle.font.familyName,
+                if (textStyle.bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL,
+            )
+        }
         enabled = show && blocks.isNotEmpty() && mode != ReaderTranslationMode.TRANSLATION_PANEL
         backgroundOpacity = safeArabicOverlayOpacity(opacity)
         fontScale = safeArabicOverlayFontScale(scale)
@@ -83,6 +93,7 @@ class ReaderBubbleOverlayView(
                 continue
             }
             textPaint.color = Color.rgb(15, 24, 35)
+            textPaint.typeface = android.graphics.Typeface.DEFAULT
             // OCR detects glyph bounds, not bubble contours. Pad conservatively rather than
             // covering an entire speech balloon (which may overlap drawings or another box).
             val box = RectF(original)
@@ -170,11 +181,13 @@ class ReaderBubbleOverlayView(
         canvas.translate(left + padding, y + padding)
         if (source != null) {
             textPaint.textSize = sourceSize
+            textPaint.typeface = android.graphics.Typeface.DEFAULT
             textPaint.color = Color.rgb(171, 227, 255)
             source.draw(canvas)
             canvas.translate(0f, source.height + margin)
         }
         textPaint.textSize = arabicSize
+        textPaint.typeface = arabicTypeface
         textPaint.color = Color.WHITE
         arabic.draw(canvas)
         canvas.restoreToCount(saved)
@@ -182,14 +195,16 @@ class ReaderBubbleOverlayView(
 
     private fun fitText(text: String, width: Int, height: Int, source: Boolean): StaticLayout? {
         if (width < 1 || height < 1 || text.isEmpty()) return null
+        textPaint.typeface = if (source) android.graphics.Typeface.DEFAULT else arabicTypeface
         val smallest = 10f * scaledDensity
         var size = (if (source) 14f else 21f) * scaledDensity * fontScale
         size = size.coerceAtLeast(smallest)
         while (true) {
             textPaint.textSize = size
             val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setAlignment(if (typography.rightAligned && !source) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER)
                 .setTextDirection(if (source) TextDirectionHeuristics.FIRSTSTRONG_LTR else TextDirectionHeuristics.RTL)
+                .setLineSpacing(0f, if (source) 1f else typography.lineMultiplier)
                 .setIncludePad(false)
                 .build()
             if (layout.height <= height) return layout

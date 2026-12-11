@@ -100,7 +100,13 @@ import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.translation.OnDeviceChapterTranslator
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicFont
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicTypography
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderGlossaryEntry
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationEdits
+import eu.kanade.tachiyomi.ui.reader.translation.TranslatedTextBlock
+import eu.kanade.tachiyomi.ui.reader.translation.normalizedBubbleRect
 import eu.kanade.tachiyomi.ui.reader.translation.SourceTextLanguage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -1109,6 +1115,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             getString(R.string.vnext_display_mode),
             getString(R.string.vnext_translate_reset),
             getString(R.string.v6_translation_stop),
+            getString(R.string.vnext_glossary),
         )
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setItems(entries) { _, index ->
@@ -1123,6 +1130,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                         translationJob?.cancel()
                         refreshReaderTranslateButton()
                     }
+                    4 -> showReaderGlossary()
                 }
             }
             .show()
@@ -1270,6 +1278,95 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             .show()
     }
 
+    private val translationEdits by lazy { ReaderTranslationEdits(applicationContext) }
+
+    private fun translationCorrectionKey(page: ReaderPage, block: TranslatedTextBlock): String? {
+        val manga = viewModel.manga ?: return null
+        if (manga.url.isBlank() || page.chapter.chapter.url.isBlank() || block.original.isBlank()) return null
+        val bubble = normalizedBubbleRect(block.left, block.top, block.right, block.bottom) ?: return null
+        return ReaderTranslationEdits.correctionKey(
+            manga.source, manga.url, page.chapter.chapter.url, page.index, page.url, block.original, bubble,
+        )
+    }
+
+    private fun displayTranslationBlocks(page: ReaderPage?, blocks: List<TranslatedTextBlock>): List<TranslatedTextBlock> {
+        val manga = viewModel.manga ?: return blocks
+        if (BuildConfig.FLAVOR != "dev" || page == null || blocks.isEmpty() || plusPrivateMode()) return blocks
+        val glossary = translationEdits.prepare(manga.source)
+        val hasCorrections = translationEdits.hasCorrections()
+        return blocks.map { block ->
+            val override = if (hasCorrections) translationCorrectionKey(page, block)?.let(translationEdits::correction) else null
+            val rendered = override ?: glossary.apply(block.original, block.arabic)
+            if (rendered == block.arabic) block else block.copy(arabic = rendered)
+        }
+    }
+
+    private fun showReaderGlossary() {
+        val sourceId = viewModel.manga?.source ?: return
+        if (plusPrivateMode()) {
+            toast(getString(R.string.vnext_translation_private))
+            return
+        }
+        val terms = translationEdits.glossary(sourceId)
+        val choices = terms.map { "${it.source}  ←  ${it.preferredArabic}" }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_glossary)
+            .setItems(choices) { _, pos -> showReaderGlossaryTerm(sourceId, terms[pos]) }
+            .setPositiveButton(R.string.vnext_glossary_add) { _, _ -> showReaderGlossaryTerm(sourceId, null) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showReaderGlossaryTerm(sourceId: Long, entry: ReaderGlossaryEntry?) {
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18.dpToPx, 8.dpToPx, 18.dpToPx, 4.dpToPx)
+        }
+        fun field(label: Int, value: String?): android.widget.EditText =
+            android.widget.EditText(this).apply {
+                setSingleLine(true)
+                setHint(label)
+                setText(value.orEmpty())
+                filters = arrayOf(android.text.InputFilter.LengthFilter(160))
+                fields.addView(this)
+            }
+        val term = field(R.string.vnext_glossary_source, entry?.source)
+        val machine = field(R.string.vnext_glossary_machine, entry?.machineArabic)
+        val preferred = field(R.string.vnext_glossary_preferred, entry?.preferredArabic)
+        val builder = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_glossary)
+            .setView(fields)
+            .setPositiveButton(R.string.vnext_translation_save, null)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (entry != null) builder.setNeutralButton(R.string.vnext_translation_remove, null)
+        val dialog = builder.show()
+        fun save(updated: ReaderGlossaryEntry?) {
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
+            dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.isEnabled = false
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { translationEdits.changeTerm(sourceId, entry?.source, updated) }
+                if (saved) {
+                    dialog.dismiss()
+                    refreshTranslationOverlays()
+                } else {
+                    toast(getString(R.string.vnext_translation_save_failed))
+                    dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = true
+                    dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.isEnabled = true
+                }
+            }
+        }
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val original = term.text.toString().trim()
+            val arabic = preferred.text.toString().trim()
+            if (original.isEmpty()) term.error = getString(R.string.vnext_translation_required)
+            if (arabic.isEmpty()) preferred.error = getString(R.string.vnext_translation_required)
+            if (original.isNotEmpty() && arabic.isNotEmpty()) {
+                save(ReaderGlossaryEntry(original, machine.text.toString().trim(), arabic))
+            }
+        }
+        if (entry != null) dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener { save(null) }
+    }
+
     private fun editCurrentPageArabic() {
         val page = translatedPage ?: return
         val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return
@@ -1277,34 +1374,67 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         if (chapter.chapter.id != page.chapter.chapter.id) return
         val blocks = state.pageFor(page.chapter.chapter.id, page.index)?.blocks.orEmpty()
         if (blocks.isEmpty()) { toast("لا توجد فقاعات مترجمة في الصفحة الحالية"); return }
+        if (BuildConfig.FLAVOR == "dev" && plusPrivateMode()) {
+            toast(getString(R.string.vnext_translation_private))
+            return
+        }
+        val visibleBlocks = displayTranslationBlocks(page, blocks)
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("اختر الفقاعة لتعديل العربية")
-            .setItems(blocks.mapIndexed { i, b -> "${i + 1}. ${b.arabic.take(65)}" }.toTypedArray()) { _, index ->
+            .setItems(visibleBlocks.mapIndexed { i, b -> "${i + 1}. ${b.arabic.take(65)}" }.toTypedArray()) { _, index ->
+                val block = blocks[index]
+                val key = if (BuildConfig.FLAVOR == "dev") translationCorrectionKey(page, block) else null
+                if (BuildConfig.FLAVOR == "dev" && key == null) {
+                    toast(getString(R.string.vnext_translation_save_failed))
+                    return@setItems
+                }
                 val input = android.widget.EditText(this).apply {
-                    setText(blocks[index].arabic)
+                    setText(visibleBlocks[index].arabic)
                     setSingleLine(false)
                     minLines = 2
                     maxLines = 8
-                    inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                        android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     textDirection = View.TEXT_DIRECTION_RTL
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(8_000))
                 }
-                androidx.appcompat.app.AlertDialog.Builder(this)
+                val builder = androidx.appcompat.app.AlertDialog.Builder(this)
                     .setTitle("تصحيح الترجمة العربية")
                     .setView(input)
-                    .setPositiveButton("حفظ") { _, _ ->
-                        scope.launch {
-                            try {
-                                chapterTranslator.editTranslatedBlock(chapter, page.index, index, input.text.toString())
-                                refreshTranslationOverlays()
-                                toast("تم حفظ تصحيح الفقاعة")
-                            } catch (e: Throwable) {
-                                toast(e.message ?: "تعذر حفظ التصحيح")
-                            }
+                    .setPositiveButton(R.string.vnext_translation_save, null)
+                    .setNegativeButton(android.R.string.cancel, null)
+                if (key != null && translationEdits.correction(key) != null) {
+                    builder.setNeutralButton(R.string.vnext_translation_restore, null)
+                }
+                val dialog = builder.show()
+                fun save(value: String?) {
+                    val saveButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                    val clearButton = dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)
+                    saveButton.isEnabled = false
+                    clearButton?.isEnabled = false
+                    scope.launch {
+                        val ok = try {
+                            if (key != null) withContext(Dispatchers.IO) { translationEdits.changeCorrection(key, value) }
+                            else { chapterTranslator.editTranslatedBlock(chapter, page.index, index, requireNotNull(value)); true }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (ok) {
+                            dialog.dismiss()
+                            refreshTranslationOverlays()
+                        } else {
+                            input.error = getString(R.string.vnext_translation_save_failed)
+                            saveButton.isEnabled = true
+                            clearButton?.isEnabled = true
                         }
                     }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                }
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                    val value = input.text.toString().trim()
+                    if (value.isEmpty()) input.error = getString(R.string.vnext_translation_required) else save(value)
+                }
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener { save(null) }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -1398,19 +1528,24 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             image.showTranslation(null, false, .83f, 1f)
             return
         }
+        val chapterPages = translatedPage?.chapter?.pages
         val first = progress.pageFor(chapterId, image.translationPageIndex)
+        val firstBlocks = if (first?.error == null) displayTranslationBlocks(
+            chapterPages?.getOrNull(image.translationPageIndex), first?.blocks.orEmpty(),
+        ) else emptyList()
         val spread = image.translationSpreadGeometry
         val blocks = when {
             spread != null -> {
                 val second = progress.pageFor(chapterId, image.translationExtraPageIndex)
                 buildList {
-                    first?.takeIf { it.error == null }?.blocks?.forEach { add(spread.primary.project(it)) }
-                    second?.takeIf { it.error == null }?.blocks?.forEach { add(spread.secondary.project(it)) }
+                    firstBlocks.forEach { add(spread.primary.project(it)) }
+                    if (second?.error == null) displayTranslationBlocks(
+                        chapterPages?.getOrNull(image.translationExtraPageIndex), second?.blocks.orEmpty(),
+                    ).forEach { add(spread.secondary.project(it)) }
                 }
             }
             image.translationMergedSpread -> emptyList()
-            first != null && first.error == null -> first.blocks
-            else -> emptyList()
+            else -> firstBlocks
         }
         image.showTranslation(
             blocks,
@@ -1418,6 +1553,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             translationUiPrefs.getFloat("opacity", .83f),
             translationUiPrefs.getFloat("font_scale", 1f),
             translationMode(),
+            readerArabicTypography(),
         )
     }
 
@@ -1586,6 +1722,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             setText(R.string.vnext_display_mode)
             setOnClickListener { chooseTranslationMode() }
         }
+        val typography = androidx.appcompat.widget.AppCompatButton(this).apply {
+            setText(R.string.vnext_typography)
+            setOnClickListener { showReaderArabicTypography() }
+        }
         val reset = androidx.appcompat.widget.AppCompatButton(this).apply {
             setText(R.string.vnext_translate_reset)
             setOnClickListener {
@@ -1604,6 +1744,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             if (BuildConfig.FLAVOR == "dev") {
                 addView(showButton)
                 addView(modeChoice)
+                addView(typography)
                 addView(reset)
             }
         }
@@ -1618,6 +1759,51 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     .apply()
                 refreshTranslationOverlays()
                 refreshReaderTranslateButton()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun readerArabicTypography() = ReaderArabicTypography(
+        ReaderArabicFont.fromStored(translationUiPrefs.getString("vnext_font_family", null)),
+        bold = translationUiPrefs.getBoolean("vnext_font_bold", false),
+        rightAligned = translationUiPrefs.getBoolean("vnext_font_align_right", false),
+        lineSpacing = translationUiPrefs.getFloat("vnext_line_height", 1f),
+    )
+
+    private fun showReaderArabicTypography() {
+        val current = readerArabicTypography()
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16.dpToPx, 8.dpToPx, 16.dpToPx, 8.dpToPx)
+        }
+        fun toggle(label: Int, state: Boolean): androidx.appcompat.widget.SwitchCompat =
+            androidx.appcompat.widget.SwitchCompat(this).apply {
+                setText(label)
+                isChecked = state
+                fields.addView(this)
+            }
+        val serif = toggle(R.string.vnext_typography_serif, current.font == ReaderArabicFont.SERIF)
+        val bold = toggle(R.string.vnext_typography_bold, current.bold)
+        val right = toggle(R.string.vnext_typography_right, current.rightAligned)
+        fields.addView(TextView(this).apply { setText(R.string.vnext_typography_spacing) })
+        val spacing = android.widget.SeekBar(this).apply {
+            max = 50
+            progress = ((current.lineMultiplier - 1f) * 100f).toInt().coerceIn(0, max)
+            contentDescription = getString(R.string.vnext_typography_spacing)
+        }
+        fields.addView(spacing)
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_typography)
+            .setView(fields)
+            .setPositiveButton(R.string.vnext_translation_save) { _, _ ->
+                translationUiPrefs.edit()
+                    .putString("vnext_font_family", if (serif.isChecked) ReaderArabicFont.SERIF.name else ReaderArabicFont.SYSTEM.name)
+                    .putBoolean("vnext_font_bold", bold.isChecked)
+                    .putBoolean("vnext_font_align_right", right.isChecked)
+                    .putFloat("vnext_line_height", 1f + spacing.progress / 100f)
+                    .apply()
+                refreshTranslationOverlays()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -1690,7 +1876,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             return
         }
         val result = chapterTranslator.progress.value.pageFor(pageKey.first, pageKey.second)
-        val lines = result?.blocks.orEmpty().filter { it.original.isNotBlank() || it.arabic.isNotBlank() }
+        val lines = displayTranslationBlocks(page, result?.blocks.orEmpty())
+            .filter { it.original.isNotBlank() || it.arabic.isNotBlank() }
         if (lines.isEmpty()) {
             translationPanel?.isVisible = false
             return
@@ -1705,6 +1892,14 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }.joinToString("\n\n")
 
         val panel = translationPanel ?: createTranslationPanel()
+        val style = readerArabicTypography()
+        translationPanelText?.apply {
+            setTypeface(android.graphics.Typeface.create(style.font.familyName, android.graphics.Typeface.NORMAL),
+                if (style.bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            setLineSpacing(0f, style.lineMultiplier)
+            gravity = if (style.rightAligned) Gravity.TOP or Gravity.RIGHT else Gravity.TOP or Gravity.START
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+        }
         if (translationPanelText?.text?.toString() != text) translationPanelText?.text = text
         if (translationPanelLastPage != pageKey) {
             translationPanelScroll?.scrollTo(0, 0)
@@ -1794,7 +1989,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
         val page = translatedPage
         val result = page?.let { chapterTranslator.progress.value.pageFor(it.chapter.chapter.id, it.index) }
-        val content = result?.text?.ifBlank { "لم يُعثر على نص في هذه الصفحة" }
+        val content = result?.let {
+            displayTranslationBlocks(page, it.blocks).joinToString("\n") { block -> block.arabic }
+                .ifBlank { "لم يُعثر على نص في هذه الصفحة" }
+        }
             ?: getString(R.string.v6_translation_off)
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(R.string.v6_translation_page)

@@ -17,4 +17,20 @@
     <string name="vnext_panel_original">النص الأصلي فقط</string>
     <string name="vnext_panel_edit">تصحيح</string>
     <string name="vnext_panel_hide">إخفاء</string>
+    <string name="vnext_glossary">قاموس هذا المصدر</string>
+    <string name="vnext_glossary_add">إضافة مصطلح</string>
+    <string name="vnext_glossary_source">المصطلح في النص الأصلي</string>
+    <string name="vnext_glossary_machine">صيغته العربية الحالية داخل الجمل</string>
+    <string name="vnext_glossary_preferred">الصيغة العربية المفضلة</string>
+    <string name="vnext_translation_private">لا تُحفظ التعديلات أثناء القراءة الخاصة.</string>
+    <string name="vnext_translation_save">حفظ</string>
+    <string name="vnext_translation_remove">حذف</string>
+    <string name="vnext_translation_restore">إلغاء هذا التصحيح</string>
+    <string name="vnext_translation_save_failed">تعذّر حفظ التعديل.</string>
+    <string name="vnext_translation_required">مطلوب</string>
+    <string name="vnext_typography">تنسيق النص العربي</string>
+    <string name="vnext_typography_serif">استخدام الخط المُذيّل المتاح في النظام</string>
+    <string name="vnext_typography_bold">خط عريض</string>
+    <string name="vnext_typography_right">محاذاة العربية إلى اليمين</string>
+    <string name="vnext_typography_spacing">تباعد السطور</string>
 </resources>
