@@ -1,0 +1,23 @@
+# Ultimate Plus VNEXT: baseline and first change
+Baseline: `291a88e3a1b3649b849818a021b1a2d22e0b3c41` on `design/neon-reference-refined`.
+That ref already contains `main`, `fix/materialbutton-crash` and `feature/storage-phase2`.
+The isolated VNEXT branch does not change those refs.
+
+| Area | What the checked-out source establishes | Not established |
+| --- | --- | --- |
+| Build and identity | One Android :app module (Kotlin/Java, Android views and Compose); dev neon application ID is `eu.kanade.tachiyomi.enhanced.debugJ2K`, version code 117 (113 + 4); compile/target SDK 37. | Certificate of the previously installed APK, upgrade compatibility, and Android 16 runtime. |
+| Sources and search | SourceManager, built-in source implementations, extension discovery/loading and browse/search controllers present. No source code or IDs modified in this commit. | Installed extension inventory and end-to-end source/search/detail/chapter/image/download outcomes. |
+| Library and data | DatabaseHelper, migrations, library/reader-history controls, backup/restore packages and separate stored preferences; none modified. | Migration and restoration outcomes on real pre-existing data. |
+| Reader and foldables | ReaderActivity uses pager and Webtoon viewers, ReaderPageImageView and AndroidX WindowInfoTracker. | Actual cover/inner-screen fold behavior, deep-link transitions, gesture stability and memory/scroll metrics. |
+| Downloads and notifications | DownloadManager, downloader, status observers and notification infrastructure exist; none modified. | Pause/restart behavior, retention and recovery under connectivity loss or process death. |
+| OCR and Arabic | Existing ML Kit Latin/Japanese/Korean/Chinese recognizers, page prioritization, on-device English-to-Arabic translation with an English pivot for CJK, bounded text cache, and normalized overlay geometry. | Actual OCR accuracy by script (especially vertical Japanese), contextual quality, image-safe text removal, and 4-mode UX. |
+| Shared element crash | The reference already removed SafeContainerTransformCallback; NeonGradientButton draws its gradient without replacing MaterialButton's managed background. Static guards found no violation. | Reproducing and verifying the original Reader transition on-device with the supplied crash and the updated binary. |
+
+## First correctness change
+A chapter translation session used page index alone in multiple reader UI consumers, even though pages from different chapters share indexes. Lookups now require a matching chapter ID and page index, including sheet, diagnostics, banner taps, editing, and spread overlays. Clear overlays for holders that no longer belong to the active chapter. Existing translators, source files, stored data, and schema are unchanged. Added a JVM regression for same-index chapters, errors and missing pages. The existing CI is scoped to one ARM64 APK on this VNEXT branch, with a package check; the workflow for trusted-main stable signing is unchanged.
+
+## Evidence and limits
+- Local (static only): V22 resource and MaterialButton risk audits; V6 translation wiring; V12 translation recovery; 39/39 Ultimate Plus integration checks. Resource audit reports the expected MaterialButton-to-subclass warning.
+- Local Android build attempt: Gradle wrapper download was blocked by unreachable network. No Android SDK/device configured here. New JVM test is committed for CI, not reported as passed locally.
+- First baseline push on the isolated branch reached the GitHub compilation step but failed resolving the Kotlin plugin BOM with HTTP 429 from Maven Central (run 48839826719). Retry once via the next real commit before changing toolchain versions. Do not use a historical baseline APK as a VNEXT result.
+- Still needed from the brief: crash log and interface/translation references, authorized multilingual test pages, and certificate evidence before asserting an in-place update. Never attach a signing key or password in chat.

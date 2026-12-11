@@ -85,7 +85,11 @@ data class ChapterTranslationProgress(
     val running: Boolean = false,
     val message: String = "",
     val translated: Map<Int, TranslatedReaderPage> = emptyMap(),
-)
+) {
+    /** Page indexes repeat across chapters. Do not read this session using an index alone. */
+    internal fun pageFor(chapterId: Long, pageIndex: Int): TranslatedReaderPage? =
+        if (this.chapterId == chapterId) translated[pageIndex] else null
+}
 
 /**
  * V6 stage 1 translator: all pages are processed sequentially in a cancellable reader session.
@@ -210,7 +214,7 @@ class OnDeviceChapterTranslator(context: Context) {
         require(value.isNotEmpty() && value.length <= 8_000) { "نص الترجمة غير صالح" }
         val current = _progress.value
         check(current.chapterId == chapter.chapter.id) { "انتقل القارئ إلى فصل آخر" }
-        val page = current.translated[pageIndex] ?: error("الصفحة لم تُترجم بعد")
+        val page = current.pageFor(chapter.chapter.id, pageIndex) ?: error("الصفحة لم تُترجم بعد")
         check(blockIndex in page.blocks.indices) { "موضع الفقاعة غير صحيح" }
         val blocks = page.blocks.toMutableList()
         blocks[blockIndex] = blocks[blockIndex].copy(arabic = value)

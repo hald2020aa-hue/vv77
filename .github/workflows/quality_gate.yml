@@ -102,7 +102,7 @@ jobs:
           test -d "$SDK/build-tools"
           BUILD_TOOLS="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
-          if [[ "$GITHUB_REF" == "refs/heads/design/final-five" || "$GITHUB_REF" == "refs/heads/design/neon-reference-refined" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/design/final-five" || "$GITHUB_REF" == "refs/heads/design/neon-reference-refined" || "$GITHUB_REF" == "refs/heads/feature/ultimate-plus-vnext-smart-translation" ]]; then
             "$BUILD_TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/neon-badging.txt"
             grep -F "package: name='eu.kanade.tachiyomi.enhanced.debugJ2K'" "$RUNNER_TEMP/neon-badging.txt"
             grep -F "application-label:'فيروس مانجا'" "$RUNNER_TEMP/neon-badging.txt"
@@ -123,7 +123,7 @@ jobs:
 
   # The base job above already compiles, verifies, and uploads the ARM64 APK.
   universal-debug:
-    if: github.ref != 'refs/heads/design/final-five' && github.ref != 'refs/heads/design/neon-reference-refined'
+    if: github.ref != 'refs/heads/design/final-five' && github.ref != 'refs/heads/design/neon-reference-refined' && github.ref != 'refs/heads/feature/ultimate-plus-vnext-smart-translation'
     name: Build and verify universal dev APK
     needs: android-debug-and-tests
     runs-on: ubuntu-24.04

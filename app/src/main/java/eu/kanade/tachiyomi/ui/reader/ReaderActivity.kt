@@ -1058,16 +1058,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     }
 
     private fun showTranslationDiagnostics() {
-        val state = chapterTranslator.progress.value
         val page = translatedPage
-        val failure = page?.let { state.translated[it.index]?.error }
+        val state = chapterTranslator.progress.value.takeIf { it.chapterId == page?.chapter?.chapter?.id }
+        val result = page?.let { state?.pageFor(it.chapter.chapter.id, it.index) }
+        val failure = result?.error
         val diagnostic = buildString {
-            append("الحالة: ").append(state.message.ifBlank { "لم تبدأ الترجمة" })
-            append("\nالصفحات: ").append(state.processedPages).append(" / ").append(state.totalPages)
-            append("\nالأخطاء: ").append(state.failedPages)
+            append("الحالة: ").append(state?.message.orEmpty().ifBlank { "لم تبدأ الترجمة" })
+            append("\nالصفحات: ").append(state?.processedPages ?: 0).append(" / ").append(state?.totalPages ?: 0)
+            append("\nالأخطاء: ").append(state?.failedPages ?: 0)
             append("\nالفقاعات المترجمة في الصفحة الحالية: ")
-                .append(page?.let { state.translated[it.index]?.blocks?.count { block -> block.arabic.isNotBlank() } } ?: 0)
-            append("\nالحالة الحالية: ").append(if (state.running) "تعمل الترجمة" else "الترجمة متوقفة")
+                .append(result?.blocks?.count { it.arabic.isNotBlank() } ?: 0)
+            append("\nالحالة الحالية: ").append(if (state?.running == true) "تعمل الترجمة" else "الترجمة متوقفة")
             append("\nالاكتشاف التلقائي: ")
             append(if (translationUiPrefs.getBoolean("auto_translate", false)) "مفعّل" else "متوقف")
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
@@ -1085,8 +1086,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val page = translatedPage ?: return
         val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return
         val state = chapterTranslator.progress.value
-        val blocks = state.takeIf { it.chapterId == chapter.chapter.id }
-            ?.translated?.get(page.index)?.blocks.orEmpty()
+        if (chapter.chapter.id != page.chapter.chapter.id) return
+        val blocks = state.pageFor(page.chapter.chapter.id, page.index)?.blocks.orEmpty()
         if (blocks.isEmpty()) { toast("لا توجد فقاعات مترجمة في الصفحة الحالية"); return }
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("اختر الفقاعة لتعديل العربية")
@@ -1129,7 +1130,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             translationBanner?.isVisible = false
             return
         }
-        val translated = progress.translated[page.index]
+        val translated = progress.pageFor(page.chapter.chapter.id, page.index)
         // A successfully translated page no longer needs a banner covering the manga.
         if (translated != null && translated.error == null && translated.blocks.isNotEmpty()) {
             translationBanner?.isVisible = false
@@ -1162,7 +1163,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             view.setPadding(pad, pad / 2, pad, pad / 2)
             view.setOnClickListener {
                 val current = chapterTranslator.progress.value
-                if (current.translated[translatedPage?.index]?.error != null) {
+                val currentPage = translatedPage ?: return@setOnClickListener
+                val chapterId = currentPage.chapter.chapter.id
+                if (current.chapterId != chapterId) return@setOnClickListener
+                if (current.pageFor(chapterId, currentPage.index)?.error != null) {
                     retryFailedTranslations()
                 } else if (!current.running && current.processedPages == 0) {
                     // The ML Kit model itself may have failed to download; let the user restart.
@@ -1199,15 +1203,18 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
     private fun renderTranslationOnImage(image: ReaderPageImageView) {
         val progress = chapterTranslator.progress.value
-        if (image.translationChapterId == null || progress.chapterId != image.translationChapterId) {
+        val chapterId = image.translationChapterId
+        if (chapterId == null || progress.chapterId != chapterId ||
+            chapterId != translatedPage?.chapter?.chapter?.id
+        ) {
             image.showTranslation(null, false, .83f, 1f)
             return
         }
-        val first = progress.translated[image.translationPageIndex]
+        val first = progress.pageFor(chapterId, image.translationPageIndex)
         val spread = image.translationSpreadGeometry
         val blocks = when {
             spread != null -> {
-                val second = progress.translated[image.translationExtraPageIndex]
+                val second = progress.pageFor(chapterId, image.translationExtraPageIndex)
                 buildList {
                     first?.takeIf { it.error == null }?.blocks?.forEach { add(spread.primary.project(it)) }
                     second?.takeIf { it.error == null }?.blocks?.forEach { add(spread.secondary.project(it)) }
@@ -1425,7 +1432,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
     private fun showCurrentPageTranslation() {
         val page = translatedPage
-        val result = page?.let { chapterTranslator.progress.value.translated[it.index] }
+        val result = page?.let { chapterTranslator.progress.value.pageFor(it.chapter.chapter.id, it.index) }
         val content = result?.text?.ifBlank { "لم يُعثر على نص في هذه الصفحة" }
             ?: getString(R.string.v6_translation_off)
         androidx.appcompat.app.AlertDialog.Builder(this)
