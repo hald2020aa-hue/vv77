@@ -1196,7 +1196,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun requestVisibleTranslation(page: ReaderPage, automatic: Boolean) {
         val chapter = page.chapter
         if (page.index !in (chapter.pages?.indices ?: IntRange.EMPTY)) return
-        val key = chapter.chapter.id to page.index
+        val key = page.translationKey() ?: return
         val previous = translationJob
         if (previous?.isActive == true && visibleTranslationRequest == key) return
         // Don't cancel an explicitly requested chapter translation on scroll.
