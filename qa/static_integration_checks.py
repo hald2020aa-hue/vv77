@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline structural and SQL checks; does not replace Android build/tests."""
+import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -28,6 +29,30 @@ for folder in ['values', 'values-ar']:
     check(f'{folder} contains new labels', {
         'search_cross_source_duplicates', 'stats_recent_chapters', 'stats_recent_days'
     }.issubset(set(names)))
+
+# Guard against missing generated R fields and partially localized VNEXT labels.
+android = root / 'app/src/main'
+ui = android / 'java/eu/kanade/tachiyomi/ui'
+vnext_sources = [
+    ui / 'setting/SettingsTranslationController.kt',
+    ui / 'reader/ReaderActivity.kt',
+    *sorted((ui / 'reader/translation').glob('*.kt')),
+    *sorted((ui / 'source/globalsearch').glob('*.kt')),
+]
+references = {
+    name
+    for source in vnext_sources
+    for name in re.findall(r'\bR\.string\.(vnext_[a-z0-9_]+)\b', source.read_text(encoding='utf-8'))
+}
+check('VNEXT reader, settings and search reference localized labels', bool(references))
+for folder in ['values', 'values-ar']:
+    declared = {
+        node.get('name')
+        for xml in (android / 'res' / folder).glob('*.xml')
+        for node in ET.parse(xml).getroot().findall('string')
+    }
+    missing = references - declared
+    check(f'{folder} declares every referenced VNEXT label; missing: {", ".join(sorted(missing)) or "none"}', not missing)
 
 layout = (root / 'app/src/main/res/layout/stats_controller.xml').read_text()
 check('recent activity UI controls declared', all(x in layout for x in
