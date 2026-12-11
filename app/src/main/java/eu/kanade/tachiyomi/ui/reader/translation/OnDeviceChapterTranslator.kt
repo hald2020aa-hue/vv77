@@ -376,6 +376,7 @@ class OnDeviceChapterTranslator(context: Context) {
                 }
                 val mask = if (detected != null) withContext(Dispatchers.Default) {
                     safeLightBubbleInk(pixels, sw, sh, box, detected)
+                        ?: safeGradientBubbleInk(pixels, sw, sh, box, detected)
                 } else null
                 val tileRect = detected ?: box
                 val fullRect = ocrTileToPageRect(

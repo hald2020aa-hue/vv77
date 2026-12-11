@@ -132,8 +132,8 @@ class ReaderBubbleOverlayView(
         ) return false
         val checkpoint = canvas.save()
         canvas.clipRect(box)
-        erasePaint.color = ink.color
-        for (span in ink.spans) {
+        for ((index, span) in ink.spans.withIndex()) {
+            erasePaint.color = ink.spanColors?.getOrNull(index) ?: ink.color
             canvas.drawRect(
                 box.left + (span.left - block.left) * scaleX,
                 box.top + (span.top - block.top) * scaleY,

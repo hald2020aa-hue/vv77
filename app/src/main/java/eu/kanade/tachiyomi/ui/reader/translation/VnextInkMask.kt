@@ -6,7 +6,11 @@ import kotlin.math.floor
 
 internal const val MAX_INK_SPANS = 256
 
-data class TranslationInkMask(val color: Int, val spans: List<NormalizedBubbleRect>)
+data class TranslationInkMask(
+    val color: Int,
+    val spans: List<NormalizedBubbleRect>,
+    val spanColors: List<Int>? = null,
+)
 
 /** Conservative grayscale/light-ink mask. Decline complex art, touching outlines or oversized glyph masks. */
 internal fun safeLightBubbleInk(

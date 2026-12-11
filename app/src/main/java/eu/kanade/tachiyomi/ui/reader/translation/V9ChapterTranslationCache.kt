@@ -108,7 +108,14 @@ class V9ChapterTranslationCache(context: Context) {
         }
         val color = block.optInt("inkColor")
         if ((color ushr 24) != 255) return null
-        return TranslationInkMask(color, spans)
+        val colorsJson = block.optJSONArray("inkSpanColors")
+        val colors = if (colorsJson == null) null else {
+            if (colorsJson.length() != spans.size) return null
+            (0 until colorsJson.length()).map { colorsJson.optInt(it) }.takeIf { values ->
+                values.all { (it ushr 24) == 255 }
+            } ?: return null
+        }
+        return TranslationInkMask(color, spans, colors)
     }
 
     suspend fun write(
@@ -133,6 +140,9 @@ class V9ChapterTranslationCache(context: Context) {
                         b.inkMask?.takeIf { it.spans.size in 1..minOf(remainingInkSpans, MAX_INK_SPANS) }?.let { ink ->
                             remainingInkSpans -= ink.spans.size
                             put("inkColor", ink.color)
+                            ink.spanColors?.takeIf { it.size == ink.spans.size }?.let { colors ->
+                                put("inkSpanColors", JSONArray().apply { colors.forEach { put(it) } })
+                            }
                             put("ink", JSONArray().apply {
                                 ink.spans.take(MAX_INK_SPANS).forEach { span ->
                                     put(JSONArray().put(span.left.toDouble()).put(span.top.toDouble())
