@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,7 +70,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.image.coil.MangaCoverImageView
-import eu.kanade.tachiyomi.ui.enhanced.estimatedTransferSeconds
 import eu.kanade.tachiyomi.ui.enhanced.neonChapterPaletteIndex
 import java.util.Locale
 
@@ -442,12 +442,15 @@ private fun MangaNeonDownloadCard(
             NeonProgressTrack(current.percentage / 100f, colors)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("${current.downloadedPages} / ${current.totalPages?.toString() ?: "؟"} صفحات", color = muted, fontSize = 11.sp)
-                Text("${bytesString(stats.receivedBytes)} / ${stats.knownChapterBytes?.let(::bytesString) ?: "غير معروف"}", color = muted, fontSize = 11.sp)
+                Text(stringResource(R.string.mv_notification_received, bytesString(stats.receivedBytes)), color = muted, fontSize = 11.sp)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${bytesString(stats.speedBytesPerSecond)}/s · المتبقي: ${estimatedTransferSeconds(stats.knownChapterBytes, stats.receivedBytes, stats.speedBytesPerSecond)
-                        ?.let { "$it ث" } ?: "غير معروف"}", color = muted, fontSize = 11.sp,
+                    when {
+                        current.paused || current.status != Download.State.DOWNLOADING -> ""
+                        stats.speedBytesPerSecond > 0L -> stringResource(R.string.mv_notification_speed, bytesString(stats.speedBytesPerSecond))
+                        else -> stringResource(R.string.vnext_download_waiting_data)
+                    }, color = muted, fontSize = 11.sp,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = if (current.paused || current.status != Download.State.DOWNLOADING) onResume else onPause) {

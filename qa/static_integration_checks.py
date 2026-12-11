@@ -38,6 +38,7 @@ vnext_sources = [
     ui / 'reader/ReaderActivity.kt',
     *sorted((ui / 'reader/translation').glob('*.kt')),
     *sorted((ui / 'source/globalsearch').glob('*.kt')),
+    ui / 'download/NeonDownloadPanel.kt',
 ]
 references = {
     name

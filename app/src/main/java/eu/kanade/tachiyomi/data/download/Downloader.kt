@@ -357,6 +357,14 @@ class Downloader(
 
     private fun CoroutineScope.launchDownloadJob(download: Download) =
         launch(Dispatchers.IO) {
+            val expireRate = launch {
+                while (true) {
+                    delay(1_000L)
+                    if (download.status == Download.State.DOWNLOADING && download.expireTransferRate()) {
+                        notifier.onProgressChange(download)
+                    }
+                }
+            }
             try {
                 downloadChapter(download)
                 // NonCancellable as a chapter that finished has to leave the queue even if a pause
@@ -371,6 +379,8 @@ class Downloader(
                 download.status = Download.State.ERROR
                 notifier.onError(e.message)
                 withContext(NonCancellable + Dispatchers.Main) { completeDownload(download) }
+            } finally {
+                expireRate.cancel()
             }
         }
 

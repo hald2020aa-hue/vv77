@@ -88,3 +88,8 @@ A chapter translation session used page index alone in multiple reader UI consum
 - Reader appearance and Smart Translation settings now share Smart, white, ivory, dark or transparent subtitle presets. Smart uses verified light paper where a bounded ink mask already supplied it, otherwise a high-contrast dark card. Transparent text uses a small outline rather than covering the picture.
 - These options apply to Bubble Subtitle, Dual Language and unsafe replacement fallback. A successful in-bubble replacement keeps its verified ink-mask background; neither legacy mode nor original page storage changes. Changing backgrounds redraws existing results without repeating OCR or translation.
 - The subtitle height budget now includes card padding and dual-language spacing. Unit tests cover persisted defaults, opacity limits, light-paper sampling and transparent fallback; check real Arabic rendering and foldable layout on device.
+
+## Download speed and size reporting
+- The real HTTP payload counter keeps its measurement window when short pages finish, and removes a stale speed after 2.5 seconds without data (checked once per second while active). Paused jobs retain the measured bytes but no longer display a running speed.
+- The queue separates received network bytes from local image size. It does not estimate time remaining by subtracting retry traffic from image-file sizes. The notification retains existing controls and updates when a stale rate is cleared; no notifications are issued simply because a timer ticked.
+- JVM fixtures cover short-page flushing, stall expiry and resuming measurement after a stall. Real network interruption, multi-source and notification behavior remain device checks.
