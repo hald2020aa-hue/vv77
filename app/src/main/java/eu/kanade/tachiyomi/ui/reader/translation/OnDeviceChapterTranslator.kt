@@ -109,11 +109,13 @@ class OnDeviceChapterTranslator(context: Context) {
         currentPageIndex: Int = 0,
         retryFailedOnly: Boolean = false,
         onlyVisiblePage: Boolean = false,
+        forceVisibleOcr: Boolean = false,
     ) {
         val pages = chapter.pages ?: error("صفحات الفصل غير جاهزة")
         check(pages.isNotEmpty()) { "لا توجد صفحات للترجمة" }
         require(!onlyVisiblePage || currentPageIndex in pages.indices) { "الصفحة لم تجهز بعد" }
         require(!onlyVisiblePage || !retryFailedOnly)
+        require(!forceVisibleOcr || onlyVisiblePage)
         val previous = _progress.value.takeIf {
             (onlyVisiblePage || retryFailedOnly) && it.chapterId == chapter.chapter.id
         }
@@ -142,8 +144,9 @@ class OnDeviceChapterTranslator(context: Context) {
             // V9 could cache an empty OCR page as a successful translation. Do not
             // reuse those entries: the user must be able to retry the actual text.
             // Prefer in-memory edits over older values from disk, never mix resolved languages.
-            val retained = disk + previous.takeIf { previousLanguage == source }
+            val existing = disk + previous.takeIf { previousLanguage == source }
                 ?.translated?.filterValues { hasReadableTranslation(it) }.orEmpty()
+            val retained = if (forceVisibleOcr) existing - currentPageIndex else existing
             val ordered = when {
                 onlyVisiblePage -> listOf(currentPageIndex).filterNot { it in retained }
                 retryFailedOnly -> failedPageRetryOrder(pages.size, currentPageIndex, retryIndices)
@@ -309,7 +312,7 @@ class OnDeviceChapterTranslator(context: Context) {
     ): TranslatedReaderPage {
         val blocks = mutableListOf<TranslatedTextBlock>()
         scanOcrFrames(page) { bitmap, slice ->
-            val recognized = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+            val recognized = recognizeVnextTile(recognizer, bitmap)
             val valid = recognized.textBlocks.mapNotNull { b ->
                 val bounds = b.boundingBox ?: return@mapNotNull null
                 val verticalCjk = (activeLanguage == SourceTextLanguage.JAPANESE ||
@@ -319,9 +322,10 @@ class OnDeviceChapterTranslator(context: Context) {
                     b.lines.sortedWith(compareByDescending<com.google.mlkit.vision.text.Text.Line> {
                         it.boundingBox?.centerX() ?: Int.MIN_VALUE
                     }.thenBy { it.boundingBox?.top ?: 0 }).joinToString("") { it.text.trim() }
-                } else b.text.trim()
-                if (raw.isEmpty()) return@mapNotNull null
-                Triple(b, bounds, raw)
+                } else b.text
+                val dialogue = cleanOcrDialogue(raw)
+                if (dialogue.isEmpty()) return@mapNotNull null
+                Triple(b, bounds, dialogue)
             }
             if (valid.isEmpty()) return@scanOcrFrames true
             // Segmentation is bounded to a 640px thumbnail of THIS tile, not
@@ -383,6 +387,65 @@ class OnDeviceChapterTranslator(context: Context) {
                 "لم يتعرف OCR على نص واضح في الصفحة؛ جرّب اللغة يدويًا أو أعد المحاولة")
         } else {
             TranslatedReaderPage(page.index, blocks)
+        }
+    }
+
+    /** Retry poor OCR only when luminance has a useful, narrow range. Keep exact OCR geometry. */
+    private suspend fun recognizeVnextTile(recognizer: TextRecognizer, bitmap: Bitmap): com.google.mlkit.vision.text.Text {
+        val original = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+        val baseline = scoreVnextOcr(original.text)
+        if (!baseline.shouldRetry) return original
+        return withContext(Dispatchers.Default) {
+            val enhanced = contrastCopyForOcr(bitmap) ?: return@withContext original
+            var submitted = false
+            try {
+                val task = recognizer.process(InputImage.fromBitmap(enhanced, 0))
+                task.addOnCompleteListener { enhanced.recycle() }
+                submitted = true
+                val result = task.awaitTask()
+                if (baseline.improvedBy(scoreVnextOcr(result.text))) result else original
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                original
+            } finally {
+                // A cancelled coroutine does not cancel the underlying Google Task.
+                if (!submitted) enhanced.recycle()
+            }
+        }
+    }
+
+    private suspend fun contrastCopyForOcr(bitmap: Bitmap): Bitmap? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w.toLong() * h > 2_100_000L) return null
+        val row = IntArray(w)
+        val histogram = IntArray(256)
+        fun luma(pixel: Int): Int = (54 * (pixel ushr 16 and 255) + 183 * (pixel ushr 8 and 255) +
+            19 * (pixel and 255)) ushr 8
+        for (y in 0 until h step 4) {
+            coroutineContext.ensureActive()
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w step 4) if (row[x] ushr 24 == 255) histogram[luma(row[x])]++
+        }
+        val limits = ocrContrastWindow(histogram) ?: return null
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until h) {
+                coroutineContext.ensureActive()
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                for (x in row.indices) {
+                    val pixel = row[x]
+                    if (pixel ushr 24 != 255) continue
+                    val g = stretchOcrLuma(luma(pixel), limits)
+                    row[x] = 0xff000000.toInt() or (g shl 16) or (g shl 8) or g
+                }
+                output.setPixels(row, 0, w, 0, y, w, 1)
+            }
+            return output
+        } catch (e: Throwable) {
+            output.recycle()
+            throw e
         }
     }
 

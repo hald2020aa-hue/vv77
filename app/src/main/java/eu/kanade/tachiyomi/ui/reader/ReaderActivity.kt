@@ -107,6 +107,8 @@ import eu.kanade.tachiyomi.ui.reader.translation.ReaderGlossaryEntry
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationEdits
 import eu.kanade.tachiyomi.ui.reader.translation.TranslatedTextBlock
 import eu.kanade.tachiyomi.ui.reader.translation.normalizedBubbleRect
+import eu.kanade.tachiyomi.ui.reader.translation.DialogueDirection
+import eu.kanade.tachiyomi.ui.reader.translation.orderedDialogueIndices
 import eu.kanade.tachiyomi.ui.reader.translation.SourceTextLanguage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -1116,6 +1118,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             getString(R.string.vnext_translate_reset),
             getString(R.string.v6_translation_stop),
             getString(R.string.vnext_glossary),
+            getString(R.string.vnext_ocr_rescan),
         )
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setItems(entries) { _, index ->
@@ -1131,6 +1134,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                         refreshReaderTranslateButton()
                     }
                     4 -> showReaderGlossary()
+                    5 -> selectVisibleOcrLanguage()
                 }
             }
             .show()
@@ -1201,12 +1205,27 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         requestVisibleTranslation(page, automatic = true)
     }
 
-    private fun requestVisibleTranslation(page: ReaderPage, automatic: Boolean) {
+    private fun selectVisibleOcrLanguage() {
+        val page = translatedPage ?: return
+        val languages = SourceTextLanguage.entries
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_ocr_rescan)
+            .setItems(languages.map { it.arabicName }.toTypedArray()) { _, selected ->
+                if (translatedPage?.translationKey() != page.translationKey()) return@setItems
+                lastTranslationLanguage = languages[selected]
+                translationShown = true
+                requestVisibleTranslation(page, automatic = false, forceOcr = true)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun requestVisibleTranslation(page: ReaderPage, automatic: Boolean, forceOcr: Boolean = false) {
         val chapter = page.chapter
         if (page.index !in (chapter.pages?.indices ?: IntRange.EMPTY)) return
         val key = page.translationKey() ?: return
         val previous = translationJob
-        if (previous?.isActive == true && visibleTranslationRequest == key) return
+        if (previous?.isActive == true && visibleTranslationRequest == key && !forceOcr) return
         // Don't cancel an explicitly requested chapter translation on scroll.
         if (automatic && previous?.isActive == true && visibleTranslationRequest == null) return
         previous?.cancel()
@@ -1226,6 +1245,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     lastTranslationLanguage ?: SourceTextLanguage.AUTO,
                     page.index,
                     onlyVisiblePage = true,
+                    forceVisibleOcr = forceOcr,
                 )
                 if (chapterTranslator.progress.value.pageFor(key.first, key.second) == null) {
                     lastVisiblePageFailed = key
@@ -1287,6 +1307,12 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         return ReaderTranslationEdits.correctionKey(
             manga.source, manga.url, page.chapter.chapter.url, page.index, page.url, block.original, bubble,
         )
+    }
+
+    private fun readerDialogueDirection(): DialogueDirection = when (viewer) {
+        is WebtoonViewer -> DialogueDirection.VERTICAL
+        is R2LPagerViewer -> DialogueDirection.RIGHT_TO_LEFT
+        else -> DialogueDirection.LEFT_TO_RIGHT
     }
 
     private fun displayTranslationBlocks(page: ReaderPage?, blocks: List<TranslatedTextBlock>): List<TranslatedTextBlock> {
@@ -1378,10 +1404,12 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             toast(getString(R.string.vnext_translation_private))
             return
         }
-        val visibleBlocks = displayTranslationBlocks(page, blocks)
+        val display = displayTranslationBlocks(page, blocks)
+        val order = if (BuildConfig.FLAVOR == "dev") orderedDialogueIndices(blocks, readerDialogueDirection()) else blocks.indices.toList()
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("اختر الفقاعة لتعديل العربية")
-            .setItems(visibleBlocks.mapIndexed { i, b -> "${i + 1}. ${b.arabic.take(65)}" }.toTypedArray()) { _, index ->
+            .setItems(order.mapIndexed { i, originalIndex -> "${i + 1}. ${display[originalIndex].arabic.take(65)}" }.toTypedArray()) { _, choice ->
+                val index = order[choice]
                 val block = blocks[index]
                 val key = if (BuildConfig.FLAVOR == "dev") translationCorrectionKey(page, block) else null
                 if (BuildConfig.FLAVOR == "dev" && key == null) {
@@ -1389,7 +1417,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     return@setItems
                 }
                 val input = android.widget.EditText(this).apply {
-                    setText(visibleBlocks[index].arabic)
+                    setText(display[index].arabic)
                     setSingleLine(false)
                     minLines = 2
                     maxLines = 8
@@ -1876,7 +1904,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             return
         }
         val result = chapterTranslator.progress.value.pageFor(pageKey.first, pageKey.second)
-        val lines = displayTranslationBlocks(page, result?.blocks.orEmpty())
+        val rawBlocks = result?.blocks.orEmpty()
+        val displayed = displayTranslationBlocks(page, rawBlocks)
+        val lines = orderedDialogueIndices(rawBlocks, readerDialogueDirection()).map { displayed[it] }
             .filter { it.original.isNotBlank() || it.arabic.isNotBlank() }
         if (lines.isEmpty()) {
             translationPanel?.isVisible = false
@@ -1990,8 +2020,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val page = translatedPage
         val result = page?.let { chapterTranslator.progress.value.pageFor(it.chapter.chapter.id, it.index) }
         val content = result?.let {
-            displayTranslationBlocks(page, it.blocks).joinToString("\n") { block -> block.arabic }
-                .ifBlank { "لم يُعثر على نص في هذه الصفحة" }
+            val display = displayTranslationBlocks(page, it.blocks)
+            val order = if (BuildConfig.FLAVOR == "dev") orderedDialogueIndices(it.blocks, readerDialogueDirection()) else it.blocks.indices.toList()
+            order.joinToString("\n") { index -> display[index].arabic }.ifBlank { "لم يُعثر على نص في هذه الصفحة" }
         }
             ?: getString(R.string.v6_translation_off)
         androidx.appcompat.app.AlertDialog.Builder(this)

@@ -33,4 +33,5 @@
     <string name="vnext_typography_bold">خط عريض</string>
     <string name="vnext_typography_right">محاذاة العربية إلى اليمين</string>
     <string name="vnext_typography_spacing">تباعد السطور</string>
+    <string name="vnext_ocr_rescan">إعادة فحص الصفحة واختيار اللغة</string>
 </resources>
