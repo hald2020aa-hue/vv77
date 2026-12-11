@@ -25,6 +25,19 @@ class ReaderTranslationBackgroundTest {
     }
 
     @Test
+    fun smartReplacementOverUnverifiedArtUsesOnlyOutlinedText() {
+        val automatic = ReaderTranslationBackground.SMART.subtitlePalette(.83f, preserveUnverifiedArtwork = true)
+        assertNull(automatic.cardColor)
+        assertNotNull(automatic.haloColor)
+        val paper = 0xfff6efd9.toInt()
+        assertEquals(
+            paper,
+            ReaderTranslationBackground.SMART.subtitlePalette(.83f, paper, preserveUnverifiedArtwork = true).cardColor,
+        )
+        assertNotNull(ReaderTranslationBackground.DARK.subtitlePalette(.83f, preserveUnverifiedArtwork = true).cardColor)
+    }
+
+    @Test
     fun lightAndDarkPresetsLimitOpacityAndTransparentPaintsNoCard() {
         val white = ReaderTranslationBackground.WHITE.subtitlePalette(0f)
         assertEquals(191, requireNotNull(white.cardColor) ushr 24)

@@ -84,8 +84,8 @@ class ReaderBubbleOverlayView(
         val projected = blocks.mapNotNull { block ->
             if (block.arabic.isBlank()) null else getScreenRect(block, image)?.let { block to it }
         }
-        val occupied = mutableListOf<RectF>()
-        if (mode != ReaderTranslationMode.LEGACY) occupied += projected.map { it.second }
+        val occupied = mutableListOf<SubtitleBounds>()
+        if (mode != ReaderTranslationMode.LEGACY) occupied += projected.map { it.second.subtitleBounds() }
         for ((block, original) in projected) {
             if (mode != ReaderTranslationMode.LEGACY) {
                 if (mode == ReaderTranslationMode.SMART_REPLACE && drawSafeInnerText(canvas, block, original)) continue
@@ -149,7 +149,7 @@ class ReaderBubbleOverlayView(
     }
 
     private fun drawSubtitle(
-        canvas: Canvas, block: TranslatedTextBlock, anchor: RectF, occupied: MutableList<RectF>, dual: Boolean,
+        canvas: Canvas, block: TranslatedTextBlock, anchor: RectF, occupied: MutableList<SubtitleBounds>, dual: Boolean,
     ) {
         val margin = 5f * screenDensity
         val padding = 6f * screenDensity
@@ -159,8 +159,14 @@ class ReaderBubbleOverlayView(
         val maxHeight = min(height * 0.24f, 116 * screenDensity)
         val contentHeight = (maxHeight - 2 * padding).toInt()
         if (contentHeight < 16 * scaledDensity) return
-        val verifiedPaper = block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() }?.color
-        val palette = typography.background.subtitlePalette(backgroundOpacity, verifiedPaper)
+        val smartFallback = mode == ReaderTranslationMode.SMART_REPLACE
+        // A nearby subtitle is outside the region whose paper color was verified.
+        val verifiedPaper = if (smartFallback) null else {
+            block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() }?.color
+        }
+        val palette = typography.background.subtitlePalette(
+            backgroundOpacity, verifiedPaper, preserveUnverifiedArtwork = smartFallback,
+        )
         val source = if (dual && block.original.isNotBlank()) {
             fitText(block.original, inner, (contentHeight - margin).toInt() / 2, true) ?: return
         } else null
@@ -169,21 +175,17 @@ class ReaderBubbleOverlayView(
         val arabic = fitText(block.arabic, inner, remaining, false) ?: return
         val arabicSize = textPaint.textSize
         val totalHeight = arabic.height + (source?.height ?: 0) + 2 * padding + if (source == null) 0f else margin
-        val left = (anchor.centerX() - cardWidth / 2).coerceIn(margin, max(margin, width - margin - cardWidth))
-        val below = anchor.bottom + margin
-        val above = anchor.top - totalHeight - margin
-        val y = sequenceOf(below, above).firstOrNull {
-            val candidate = RectF(left, it, left + cardWidth, it + totalHeight)
-            it >= margin && it + totalHeight <= height - margin && occupied.none { used -> RectF.intersects(used, candidate) }
-        } ?: return
-        val card = RectF(left, y, left + cardWidth, y + totalHeight)
-        occupied += card
+        val position = placeReaderSubtitle(
+            anchor.subtitleBounds(), cardWidth, totalHeight, width.toFloat(), height.toFloat(), margin, occupied,
+        ) ?: return
+        occupied += position
+        val card = RectF(position.left, position.top, position.right, position.bottom)
         val saved = canvas.save()
         palette.cardColor?.let {
             subtitlePaint.color = it
             canvas.drawRoundRect(card, padding, padding, subtitlePaint)
         }
-        canvas.translate(left + padding, y + padding)
+        canvas.translate(card.left + padding, card.top + padding)
         if (source != null) {
             textPaint.textSize = sourceSize
             textPaint.typeface = android.graphics.Typeface.DEFAULT
@@ -292,3 +294,5 @@ class ReaderBubbleOverlayView(
         return result
     }
 }
+
+private fun RectF.subtitleBounds() = SubtitleBounds(left, top, right, bottom)

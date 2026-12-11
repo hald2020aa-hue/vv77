@@ -28,6 +28,7 @@ internal data class ReaderSubtitlePalette(
 internal fun ReaderTranslationBackground.subtitlePalette(
     opacity: Float,
     verifiedPaper: Int? = null,
+    preserveUnverifiedArtwork: Boolean = false,
 ): ReaderSubtitlePalette {
     val alpha = ((if (opacity.isFinite()) opacity else .83f).coerceIn(.75f, 1f) * 255f).roundToInt()
     fun card(rgb: Int): Int = (alpha shl 24) or rgb
@@ -40,11 +41,14 @@ internal fun ReaderTranslationBackground.subtitlePalette(
                     (it ushr 8 and 255) >= 212 && (it and 255) >= 212
             }
             if (paper != null) ReaderSubtitlePalette(paper, sourceInk, darkInk)
+            else if (preserveUnverifiedArtwork) outlinedArtSubtitle()
             else ReaderSubtitlePalette(0xf6121a28.toInt(), 0xffabe3ff.toInt(), -1)
         }
         ReaderTranslationBackground.WHITE -> ReaderSubtitlePalette(card(0xffffff), sourceInk, darkInk)
         ReaderTranslationBackground.IVORY -> ReaderSubtitlePalette(card(0xfff2d7), sourceInk, darkInk)
         ReaderTranslationBackground.DARK -> ReaderSubtitlePalette(card(0x111b2b), 0xffabe3ff.toInt(), -1)
-        ReaderTranslationBackground.TRANSPARENT -> ReaderSubtitlePalette(null, 0xffd1efff.toInt(), -1, 0xff111824.toInt())
+        ReaderTranslationBackground.TRANSPARENT -> outlinedArtSubtitle()
     }
 }
+
+private fun outlinedArtSubtitle() = ReaderSubtitlePalette(null, 0xffd1efff.toInt(), -1, 0xff111824.toInt())
