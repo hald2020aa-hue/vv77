@@ -10,6 +10,7 @@ import androidx.preference.PreferenceScreen
 import com.bluelinelabs.conductor.Controller
 import com.bluelinelabs.conductor.RouterTransaction
 import com.bluelinelabs.conductor.changehandler.SimpleSwapChangeHandler
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.ui.home.StorageController
 import eu.kanade.tachiyomi.ui.main.FloatingSearchInterface
@@ -64,6 +65,13 @@ class SettingsMainController :
                 titleRes = R.string.reader
                 summaryRes = R.string.mv_neon_summary_reader
                 onClick { navigateTo(SettingsReaderController()) }
+            }
+            if (BuildConfig.FLAVOR == "dev") preference {
+                iconRes = R.drawable.ic_translate_24dp
+                iconTint = tintColor
+                titleRes = R.string.vnext_translation_settings
+                summaryRes = R.string.vnext_translation_settings_summary
+                onClick { navigateTo(SettingsTranslationController()) }
             }
             preference {
                 iconRes = R.drawable.ic_file_download_24dp

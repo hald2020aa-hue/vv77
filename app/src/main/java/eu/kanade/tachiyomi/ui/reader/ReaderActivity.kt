@@ -100,6 +100,8 @@ import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.translation.OnDeviceChapterTranslator
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderModelDownload
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationPrefs
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicFont
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicTypography
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
@@ -227,7 +229,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private var translationBanner: TextView? = null
     private var translationShown = false
     private var lastTranslationLanguage: SourceTextLanguage? = null
-    private val translationUiPrefs by lazy { getSharedPreferences("reader_translation_overlay_v7", MODE_PRIVATE) }
+    private val translationUiPrefs by lazy { getSharedPreferences(ReaderTranslationPrefs.FILE, MODE_PRIVATE) }
 
 
     private var coroutine: Job? = null
@@ -738,7 +740,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun wantsVerticalSeekbar(): Boolean {
         val mangaViewer = ReadingModeType.fromPreference(viewModel.getMangaReadingMode())
         val modeWantsVertical = mangaViewer.prefValue.toString() in preferences.readerVerticalSeekbarModes().get()
-        return modeWantsVertical && hasEnoughHeightForVerticalSeekbar()
+        val compact = BuildConfig.FLAVOR == "dev" && translationUiPrefs.getBoolean(ReaderTranslationPrefs.COMPACT_READER, false)
+        return modeWantsVertical && !compact && hasEnoughHeightForVerticalSeekbar()
     }
 
     // Split-screen/multi-window can shrink the reader well below a usable vertical-bar height; fall
@@ -994,6 +997,14 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         return true
     }
 
+    private fun selectedModelDownload() = if (BuildConfig.FLAVOR == "dev") {
+        ReaderModelDownload.fromStored(translationUiPrefs.getString(ReaderTranslationPrefs.MODEL_DOWNLOAD, null))
+    } else ReaderModelDownload.ANY_NETWORK
+
+    private fun selectedOcrLanguage(): SourceTextLanguage = lastTranslationLanguage ?: SourceTextLanguage.entries
+        .firstOrNull { it.name == translationUiPrefs.getString(ReaderTranslationPrefs.OCR_LANGUAGE, null) }
+        ?: SourceTextLanguage.AUTO
+
     private fun askChapterTranslationLanguage() {
         val chapter = viewModel.state.value.viewerChapters?.currChapter ?: run {
             toast("الفصل لم يجهز بعد")
@@ -1018,7 +1029,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 translationJob = scope.launch {
                     previous?.join()
                     try {
-                        chapterTranslator.translateChapter(chapter, languages[selected], translatedPage?.index ?: 0)
+                        chapterTranslator.translateChapter(
+                            chapter, languages[selected], translatedPage?.index ?: 0,
+                            modelDownload = selectedModelDownload(), allowDiskCache = !plusPrivateMode(),
+                        )
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -1242,10 +1256,12 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 if (translatedPage?.translationKey() != key) return@launch
                 chapterTranslator.translateChapter(
                     chapter,
-                    lastTranslationLanguage ?: SourceTextLanguage.AUTO,
+                    selectedOcrLanguage(),
                     page.index,
                     onlyVisiblePage = true,
                     forceVisibleOcr = forceOcr,
+                    modelDownload = selectedModelDownload(),
+                    allowDiskCache = !plusPrivateMode(),
                 )
                 if (chapterTranslator.progress.value.pageFor(key.first, key.second) == null) {
                     lastVisiblePageFailed = key
@@ -1442,7 +1458,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                     scope.launch {
                         val ok = try {
                             if (key != null) withContext(Dispatchers.IO) { translationEdits.changeCorrection(key, value) }
-                            else { chapterTranslator.editTranslatedBlock(chapter, page.index, index, requireNotNull(value)); true }
+                            else {
+                                chapterTranslator.editTranslatedBlock(chapter, page.index, index, requireNotNull(value), !plusPrivateMode())
+                                true
+                            }
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1847,7 +1866,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         translationJob = scope.launch {
             previous?.join()
             try {
-                chapterTranslator.translateChapter(chapter, language, translatedPage?.index ?: 0, retryFailedOnly = true)
+                chapterTranslator.translateChapter(
+                    chapter, language, translatedPage?.index ?: 0, retryFailedOnly = true,
+                    modelDownload = selectedModelDownload(), allowDiskCache = !plusPrivateMode(),
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {

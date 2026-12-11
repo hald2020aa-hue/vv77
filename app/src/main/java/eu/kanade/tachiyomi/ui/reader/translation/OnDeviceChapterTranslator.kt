@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import com.google.android.gms.tasks.Task
-import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -110,6 +109,8 @@ class OnDeviceChapterTranslator(context: Context) {
         retryFailedOnly: Boolean = false,
         onlyVisiblePage: Boolean = false,
         forceVisibleOcr: Boolean = false,
+        modelDownload: ReaderModelDownload = ReaderModelDownload.ANY_NETWORK,
+        allowDiskCache: Boolean = true,
     ) {
         val pages = chapter.pages ?: error("صفحات الفصل غير جاهزة")
         check(pages.isNotEmpty()) { "لا توجد صفحات للترجمة" }
@@ -120,6 +121,7 @@ class OnDeviceChapterTranslator(context: Context) {
             (onlyVisiblePage || retryFailedOnly) && it.chapterId == chapter.chapter.id
         }
         val previousLanguage = activeLanguage
+        val diskGeneration = cache.generation()
         val retryIndices = previous?.translated?.filterValues { it.error != null }?.keys.orEmpty()
         if (retryFailedOnly && retryIndices.isEmpty()) return
         _progress.value = (previous ?: ChapterTranslationProgress()).copy(
@@ -140,7 +142,7 @@ class OnDeviceChapterTranslator(context: Context) {
                 }
             } else language
             activeLanguage = source
-            val disk = cache.read(chapter, source).filterValues { hasReadableTranslation(it) }
+            val disk = if (allowDiskCache) cache.read(chapter, source).filterValues { hasReadableTranslation(it) } else emptyMap()
             // V9 could cache an empty OCR page as a successful translation. Do not
             // reuse those entries: the user must be able to retry the actual text.
             // Prefer in-memory edits over older values from disk, never mix resolved languages.
@@ -169,13 +171,22 @@ class OnDeviceChapterTranslator(context: Context) {
             }
             val translator = makeTranslator(TranslateLanguage.ENGLISH, TranslateLanguage.ARABIC)
             toArabic = translator
-            val conditions = DownloadConditions.Builder().build()
-            _progress.value = _progress.value.copy(message = "تنزيل نماذج اللغة عند الحاجة؛ قد يتطلب الاتصال بالإنترنت…")
-            withTimeoutOrNull(180_000L) {
-                intermediate?.downloadModelIfNeeded(conditions)?.awaitTask()
-                translator.downloadModelIfNeeded(conditions).awaitTask()
-                true
-            } ?: error("انتهت مهلة تنزيل نموذج اللغة؛ تحقق من الإنترنت وأعد المحاولة")
+            if (modelDownload == ReaderModelDownload.DOWNLOADED_ONLY) {
+                _progress.value = _progress.value.copy(message = "جارٍ التحقق من نماذج اللغة المحلية…")
+                val missing = withTimeoutOrNull(15_000L) { ReaderLocalModelManager.missing(source.tag) }
+                    ?: error("انتهت مهلة فحص النماذج المحلية")
+                if (missing.isNotEmpty()) error("النماذج المطلوبة غير مثبّتة: ${missing.joinToString()}؛ أدرها من إعدادات الترجمة")
+            } else {
+                val conditions = modelDownload.conditions()
+                _progress.value = _progress.value.copy(message = if (modelDownload == ReaderModelDownload.WIFI_ONLY) {
+                    "يُنزّل نموذج اللغة عند الحاجة عبر Wi‑Fi فقط…"
+                } else "تنزيل نماذج اللغة عند الحاجة؛ قد يتطلب الاتصال بالإنترنت…")
+                withTimeoutOrNull(180_000L) {
+                    intermediate?.downloadModelIfNeeded(conditions)?.awaitTask()
+                    translator.downloadModelIfNeeded(conditions).awaitTask()
+                    true
+                } ?: error("انتهت مهلة تنزيل نموذج اللغة؛ تحقق من إعدادات اتصال النماذج وأعد المحاولة")
+            }
             val reader = requireNotNull(recognizer)
             val arabicTranslator = translator
             val englishTranslator = intermediate
@@ -201,11 +212,11 @@ class OnDeviceChapterTranslator(context: Context) {
                     failedPages = results.values.count { it.error != null },
                     message = translated.error ?: "تمت ترجمة ${results.size} من ${pages.size} صفحة",
                 )
-                if (hasReadableTranslation(translated)) {
+                if (allowDiskCache && hasReadableTranslation(translated)) {
                     // Cache only real translated text; never cache a wordless/failed
                     // OCR result as if the Arabic overlay were already complete.
                     try {
-                        cache.write(chapter, source, results)
+                        cache.write(chapter, source, results, diskGeneration)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -235,7 +246,7 @@ class OnDeviceChapterTranslator(context: Context) {
     }
 
     /** An explicit correction is saved into the bounded page-text cache. */
-    suspend fun editTranslatedBlock(chapter: ReaderChapter, pageIndex: Int, blockIndex: Int, arabic: String) {
+    suspend fun editTranslatedBlock(chapter: ReaderChapter, pageIndex: Int, blockIndex: Int, arabic: String, allowDiskCache: Boolean = true) {
         val value = arabic.trim()
         require(value.isNotEmpty() && value.length <= 8_000) { "نص الترجمة غير صالح" }
         val current = _progress.value
@@ -246,7 +257,7 @@ class OnDeviceChapterTranslator(context: Context) {
         blocks[blockIndex] = blocks[blockIndex].copy(arabic = value)
         val updated = current.translated + (pageIndex to page.copy(blocks = blocks))
         _progress.value = current.copy(translated = updated)
-        cache.write(chapter, activeLanguage, updated)
+        if (allowDiskCache) cache.write(chapter, activeLanguage, updated)
     }
 
     private fun makeTranslator(from: String, to: String): Translator = Translation.getClient(

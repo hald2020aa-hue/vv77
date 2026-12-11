@@ -26,7 +26,14 @@ for name,record in reference.items():
     content=candidate.read_text()
     expect(re.findall(r'\bkey\s*=\s*([^\n]+)',content)==record['key_lines'], name+': keys unchanged')
     expect(re.findall(r'\bbindTo\(([^\n]+)',content)==record['binding_lines'], name+': persistence bindings unchanged')
-    expect(re.findall(r'\bnavigateTo\(([^\n]+)',content)==record['navigation_lines'], name+': navigation targets unchanged')
+    navigation = re.findall(r'\bnavigateTo\(([^\n]+)', content)
+    if name == 'SettingsMainController.kt':
+        vnext_route = 'SettingsTranslationController()) }'
+        expect(navigation.count(vnext_route) == 1, 'VNEXT Smart Translation linked once')
+        expect(re.search(r'if \(BuildConfig.FLAVOR == "dev"\) preference \{[^{}]*onClick \{ navigateTo\(SettingsTranslationController\(\)\)', content),
+               'VNEXT settings entry is limited to the dev flavor')
+        navigation.remove(vnext_route)
+    expect(navigation == record['navigation_lines'], name+': original navigation targets unchanged')
 
 source=SRC.read_text()
 controller=CONTROLLER.read_text()
