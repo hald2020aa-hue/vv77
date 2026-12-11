@@ -16,6 +16,7 @@ internal object ReaderTranslationPrefs {
     const val FONT_ALIGN_RIGHT = "vnext_font_align_right"
     const val LINE_HEIGHT = "vnext_line_height"
     const val OPACITY = "opacity"
+    const val BACKGROUND = "vnext_background_style"
 }
 
 enum class ReaderModelDownload {

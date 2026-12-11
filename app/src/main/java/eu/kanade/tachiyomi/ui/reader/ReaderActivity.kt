@@ -105,6 +105,7 @@ import eu.kanade.tachiyomi.ui.reader.translation.ReaderModelDownload
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationPrefs
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicFont
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicTypography
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationBackground
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderGlossaryEntry
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationEdits
@@ -1787,6 +1788,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             setText(R.string.vnext_typography)
             setOnClickListener { showReaderArabicTypography() }
         }
+        val background = androidx.appcompat.widget.AppCompatButton(this).apply {
+            setText(R.string.vnext_background_title)
+            setOnClickListener { chooseTranslationBackground() }
+        }
         val reset = androidx.appcompat.widget.AppCompatButton(this).apply {
             setText(R.string.vnext_translate_reset)
             setOnClickListener {
@@ -1806,6 +1811,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 addView(showButton)
                 addView(modeChoice)
                 addView(typography)
+                addView(background)
                 addView(reset)
             }
         }
@@ -1830,7 +1836,19 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         bold = translationUiPrefs.getBoolean(ReaderTranslationPrefs.FONT_BOLD, false),
         rightAligned = translationUiPrefs.getBoolean(ReaderTranslationPrefs.FONT_ALIGN_RIGHT, false),
         lineSpacing = translationUiPrefs.getFloat(ReaderTranslationPrefs.LINE_HEIGHT, 1f),
+        background = ReaderTranslationBackground.fromStored(translationUiPrefs.getString(ReaderTranslationPrefs.BACKGROUND, null)),
     )
+
+    private fun chooseTranslationBackground() {
+        val backgrounds = ReaderTranslationBackground.entries
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_background_title)
+            .setSingleChoiceItems(backgrounds.map { getString(it.labelRes) }.toTypedArray(), readerArabicTypography().background.ordinal) { dialog, index ->
+                translationUiPrefs.edit().putString(ReaderTranslationPrefs.BACKGROUND, backgrounds[index].name).apply()
+                refreshTranslationOverlays()
+                dialog.dismiss()
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
 
     private fun showReaderArabicTypography() {
         val current = readerArabicTypography()

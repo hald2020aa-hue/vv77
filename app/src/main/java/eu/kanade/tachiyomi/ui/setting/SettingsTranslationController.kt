@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderArabicFont
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderLocalModelManager
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderModelDownload
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationBackground
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationPrefs
 import eu.kanade.tachiyomi.ui.reader.translation.SourceTextLanguage
@@ -125,6 +126,27 @@ class SettingsTranslationController : SettingsController() {
             readerToggle(prefs, R.string.vnext_typography_right, ReaderTranslationPrefs.FONT_ALIGN_RIGHT, false)
             readerPercentage(prefs, R.string.vnext_typography_size, ReaderTranslationPrefs.FONT_SCALE, 75..160, 100)
             readerPercentage(prefs, R.string.vnext_typography_spacing, ReaderTranslationPrefs.LINE_HEIGHT, 100..150, 100)
+            preference {
+                titleRes = R.string.vnext_background_title
+                val row = this
+                fun current() = ReaderTranslationBackground.fromStored(
+                    prefs.getString(ReaderTranslationPrefs.BACKGROUND, null),
+                )
+                fun updateSummary() {
+                    row.summary = display.getString(R.string.vnext_background_summary, display.getString(current().labelRes))
+                }
+                updateSummary()
+                onClick {
+                    val backgrounds = ReaderTranslationBackground.entries
+                    AlertDialog.Builder(display)
+                        .setTitle(R.string.vnext_background_title)
+                        .setSingleChoiceItems(backgrounds.map { display.getString(it.labelRes) }.toTypedArray(), current().ordinal) { dialog, index ->
+                            prefs.edit().putString(ReaderTranslationPrefs.BACKGROUND, backgrounds[index].name).apply()
+                            updateSummary()
+                            dialog.dismiss()
+                        }.setNegativeButton(android.R.string.cancel, null).show()
+                }
+            }
             readerPercentage(prefs, R.string.vnext_typography_opacity, ReaderTranslationPrefs.OPACITY, 45..100, 83)
         }
 

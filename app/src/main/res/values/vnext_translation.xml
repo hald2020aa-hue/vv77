@@ -72,4 +72,11 @@
     <string name="vnext_typography_size">Translation text size</string>
     <string name="vnext_typography_opacity">Translation background opacity</string>
     <string name="vnext_typography_percentage">%1$d%%</string>
+    <string name="vnext_background_title">Subtitle background</string>
+    <string name="vnext_background_summary">%1$s • For subtitles and safe fallback only</string>
+    <string name="vnext_background_smart">Smart (automatic)</string>
+    <string name="vnext_background_white">White</string>
+    <string name="vnext_background_ivory">Ivory</string>
+    <string name="vnext_background_dark">Dark</string>
+    <string name="vnext_background_transparent">Transparent with outlined text</string>
 </resources>

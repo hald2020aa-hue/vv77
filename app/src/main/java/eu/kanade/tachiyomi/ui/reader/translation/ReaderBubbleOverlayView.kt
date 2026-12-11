@@ -34,7 +34,7 @@ class ReaderBubbleOverlayView(
     private var typography = ReaderArabicTypography()
     private var arabicTypeface = android.graphics.Typeface.DEFAULT
     private val erasePaint = Paint().apply { isAntiAlias = false }
-    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(246, 18, 26, 40) }
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scaledDensity = resources.displayMetrics.scaledDensity
     private val screenDensity = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -156,18 +156,20 @@ class ReaderBubbleOverlayView(
         val cardWidth = min(width - 2 * margin, max(116f * screenDensity, min(anchor.width(), 255f * screenDensity)))
         if (cardWidth <= 2 * padding) return
         val inner = (cardWidth - 2 * padding).toInt()
-        val maxHeight = min((height * 0.24f).toInt(), (116 * screenDensity).toInt())
-        if (maxHeight < 16 * scaledDensity) return
-        textPaint.color = Color.WHITE
-        // StaticLayout draws with its paint at draw time; keep one shared color but set each size on drawing.
+        val maxHeight = min(height * 0.24f, 116 * screenDensity)
+        val contentHeight = (maxHeight - 2 * padding).toInt()
+        if (contentHeight < 16 * scaledDensity) return
+        val verifiedPaper = block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() }?.color
+        val palette = typography.background.subtitlePalette(backgroundOpacity, verifiedPaper)
         val source = if (dual && block.original.isNotBlank()) {
-            fitText(block.original, inner, maxHeight / 2, true) ?: return
+            fitText(block.original, inner, (contentHeight - margin).toInt() / 2, true) ?: return
         } else null
         val sourceSize = textPaint.textSize
-        val arabic = fitText(block.arabic, inner, maxHeight - (source?.height ?: 0), false) ?: return
+        val remaining = contentHeight - (source?.let { (it.height + margin).toInt() } ?: 0)
+        val arabic = fitText(block.arabic, inner, remaining, false) ?: return
         val arabicSize = textPaint.textSize
         val totalHeight = arabic.height + (source?.height ?: 0) + 2 * padding + if (source == null) 0f else margin
-        val left = (anchor.centerX() - cardWidth / 2).coerceIn(margin, width - margin - cardWidth)
+        val left = (anchor.centerX() - cardWidth / 2).coerceIn(margin, max(margin, width - margin - cardWidth))
         val below = anchor.bottom + margin
         val above = anchor.top - totalHeight - margin
         val y = sequenceOf(below, above).firstOrNull {
@@ -177,20 +179,35 @@ class ReaderBubbleOverlayView(
         val card = RectF(left, y, left + cardWidth, y + totalHeight)
         occupied += card
         val saved = canvas.save()
-        canvas.drawRoundRect(card, padding, padding, subtitlePaint)
+        palette.cardColor?.let {
+            subtitlePaint.color = it
+            canvas.drawRoundRect(card, padding, padding, subtitlePaint)
+        }
         canvas.translate(left + padding, y + padding)
         if (source != null) {
             textPaint.textSize = sourceSize
             textPaint.typeface = android.graphics.Typeface.DEFAULT
-            textPaint.color = Color.rgb(171, 227, 255)
-            source.draw(canvas)
+            drawSubtitleText(canvas, source, palette.originalColor, palette.haloColor)
             canvas.translate(0f, source.height + margin)
         }
         textPaint.textSize = arabicSize
         textPaint.typeface = arabicTypeface
-        textPaint.color = Color.WHITE
-        arabic.draw(canvas)
+        drawSubtitleText(canvas, arabic, palette.arabicColor, palette.haloColor)
         canvas.restoreToCount(saved)
+    }
+
+    private fun drawSubtitleText(canvas: Canvas, text: StaticLayout, color: Int, halo: Int?) {
+        if (halo != null) {
+            // Keep transparent subtitles readable over both light and dark artwork without painting a plate.
+            textPaint.style = Paint.Style.STROKE
+            textPaint.strokeWidth = 1.6f * screenDensity
+            textPaint.strokeJoin = Paint.Join.ROUND
+            textPaint.color = halo
+            text.draw(canvas)
+        }
+        textPaint.style = Paint.Style.FILL
+        textPaint.color = color
+        text.draw(canvas)
     }
 
     private fun fitText(text: String, width: Int, height: Int, source: Boolean): StaticLayout? {

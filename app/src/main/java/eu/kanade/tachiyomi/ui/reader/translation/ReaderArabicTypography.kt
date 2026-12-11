@@ -16,6 +16,7 @@ data class ReaderArabicTypography(
     val bold: Boolean = false,
     val rightAligned: Boolean = false,
     val lineSpacing: Float = 1f,
+    val background: ReaderTranslationBackground = ReaderTranslationBackground.SMART,
 ) {
     val lineMultiplier: Float get() = if (lineSpacing.isFinite()) lineSpacing.coerceIn(.95f, 1.5f) else 1f
 }

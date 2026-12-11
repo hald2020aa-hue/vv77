@@ -72,4 +72,11 @@
     <string name="vnext_typography_size">حجم نص الترجمة</string>
     <string name="vnext_typography_opacity">تعتيم خلفية الترجمة</string>
     <string name="vnext_typography_percentage">%1$d٪</string>
+    <string name="vnext_background_title">خلفية الترجمة أسفل الفقاعة</string>
+    <string name="vnext_background_summary">%1$s • للترجمة أسفل الفقاعة والعرض البديل فقط</string>
+    <string name="vnext_background_smart">ذكية (تلقائية)</string>
+    <string name="vnext_background_white">بيضاء</string>
+    <string name="vnext_background_ivory">عاجية</string>
+    <string name="vnext_background_dark">داكنة</string>
+    <string name="vnext_background_transparent">شفافة مع تحديد النص</string>
 </resources>
