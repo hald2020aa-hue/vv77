@@ -9,6 +9,15 @@ on:
       - 'fix/**'
       - 'design/**'
   workflow_dispatch:
+    inputs:
+      vnext_update_fingerprint:
+        description: "Verified existing APK certificate SHA-256 (64 hex digits); leave blank for development."
+        type: string
+        required: false
+      vnext_installed_version_code:
+        description: "Version code of that existing installation (unsigned integer)."
+        type: string
+        required: false
   pull_request:
 
 permissions:
@@ -18,6 +27,9 @@ jobs:
   android-debug-and-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      VNEXT_UPDATE_FINGERPRINT: ${{ inputs.vnext_update_fingerprint }}
+      VNEXT_INSTALLED_VERSION_CODE: ${{ inputs.vnext_installed_version_code }}
     steps:
       - name: Check out sources
         uses: actions/checkout@v4
@@ -37,6 +49,18 @@ jobs:
           JH_UPDATE_KEY_PASSWORD: ${{ secrets.JH_UPDATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -n "${VNEXT_UPDATE_FINGERPRINT:-}" || -n "${VNEXT_INSTALLED_VERSION_CODE:-}" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/feature/ultimate-plus-vnext-smart-translation" ||
+                  ! "${VNEXT_UPDATE_FINGERPRINT:-}" =~ ^[A-Fa-f0-9]{64}$ ||
+                  ! "${VNEXT_INSTALLED_VERSION_CODE:-}" =~ ^[1-9][0-9]{0,18}$ ]]; then
+              echo "::error::Use the VNEXT branch and enter the installed APK's verified public fingerprint and versionCode."
+              exit 1
+            fi
+            if [[ -z "${JH_UPDATE_KEYSTORE_BASE64:-}" || -z "${JH_UPDATE_STORE_PASSWORD:-}" || -z "${JH_UPDATE_KEY_ALIAS:-}" || -z "${JH_UPDATE_KEY_PASSWORD:-}" ]]; then
+              echo "::error::Original signing key is not configured. No update APK will be published."
+              exit 1
+            fi
+          fi
           if [[ -z "${JH_UPDATE_KEYSTORE_BASE64:-}" || -z "${JH_UPDATE_STORE_PASSWORD:-}" || -z "${JH_UPDATE_KEY_ALIAS:-}" || -z "${JH_UPDATE_KEY_PASSWORD:-}" ]]; then
             echo "::warning::Using temporary CI debug signing for isolated development APK."
             exit 0
@@ -120,11 +144,18 @@ jobs:
           else
             echo "Temporary CI debug certificate verified."
           fi
+          if [[ -n "${VNEXT_UPDATE_FINGERPRINT:-}" ]]; then
+            python3 qa/vnext/check_expected_upgrade.py "$APK" \
+              --package eu.kanade.tachiyomi.enhanced.debugJ2K \
+              --minimum-code "$VNEXT_INSTALLED_VERSION_CODE" \
+              --fingerprint "$VNEXT_UPDATE_FINGERPRINT" \
+              --aapt "$BUILD_TOOLS/aapt" --apksigner "$BUILD_TOOLS/apksigner"
+          fi
           sha256sum "$APK"
-      - name: Upload development APKs
+      - name: Upload development or verified signing APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ (github.ref == 'refs/heads/design/final-five' || github.ref == 'refs/heads/design/neon-reference-refined') && 'Manga-Virus-Neon-Reference-ARM64' || 'app-dev-arm64-v8a-debug.apk' }}
+          name: ${{ inputs.vnext_update_fingerprint != '' && 'Manga-Virus-VNEXT-checked-signing-ARM64' || ((github.ref == 'refs/heads/design/final-five' || github.ref == 'refs/heads/design/neon-reference-refined') && 'Manga-Virus-Neon-Reference-ARM64' || 'app-dev-arm64-v8a-debug.apk') }}
           path: app/build/outputs/apk/dev/debug/app-dev-arm64-v8a-debug.apk
           if-no-files-found: error
 

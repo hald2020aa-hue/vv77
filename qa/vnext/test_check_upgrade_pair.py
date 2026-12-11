@@ -1,6 +1,7 @@
 import unittest
 
 from check_upgrade_pair import Identity, blockers, identity
+from check_expected_upgrade import expected_identity
 
 
 class UpgradePreflightTest(unittest.TestCase):
@@ -25,6 +26,19 @@ class UpgradePreflightTest(unittest.TestCase):
         candidate = Identity("org.other.app", 33, parsed.certs)
         self.assertEqual((2 << 32) | 1, parsed.version)
         self.assertEqual(2, len(blockers(parsed, candidate)))
+
+    def test_update_gate_rejects_different_temporary_ci_certificate(self):
+        installed = expected_identity("eu.kanade.tachiyomi.enhanced.debugJ2K", 117, "F2" * 32)
+        current = Identity(installed.package, 117, frozenset({"51" * 32}))
+        self.assertEqual(frozenset({"f2" * 32}), installed.certs)
+        self.assertNotEqual([], blockers(installed, current))
+        self.assertEqual([], blockers(installed, installed))
+
+    def test_update_gate_requires_a_full_public_certificate_digest(self):
+        with self.assertRaises(ValueError):
+            expected_identity("org.example.app", 117, "f2")
+        with self.assertRaises(ValueError):
+            expected_identity("org.example.app", 0, "ab" * 32)
 
     def test_missing_fingerprint_is_not_a_pass(self):
         with self.assertRaises(ValueError):
