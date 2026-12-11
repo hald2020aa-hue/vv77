@@ -30,6 +30,9 @@ class ReaderBubbleOverlayView(
     private var enabled = false
     private var backgroundOpacity = 0.83f
     private var fontScale = 1f
+    private var mode = ReaderTranslationMode.LEGACY
+    private val erasePaint = Paint().apply { isAntiAlias = false }
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(246, 18, 26, 40) }
     private val scaledDensity = resources.displayMetrics.scaledDensity
     private val screenDensity = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -50,9 +53,13 @@ class ReaderBubbleOverlayView(
         setWillNotDraw(false)
     }
 
-    fun update(translated: List<TranslatedTextBlock>?, show: Boolean, opacity: Float, scale: Float) {
+    fun update(
+        translated: List<TranslatedTextBlock>?, show: Boolean, opacity: Float, scale: Float,
+        displayMode: ReaderTranslationMode = ReaderTranslationMode.LEGACY,
+    ) {
         blocks = translated.orEmpty()
-        enabled = show && blocks.isNotEmpty()
+        mode = displayMode
+        enabled = show && blocks.isNotEmpty() && mode != ReaderTranslationMode.TRANSLATION_PANEL
         backgroundOpacity = safeArabicOverlayOpacity(opacity)
         fontScale = safeArabicOverlayFontScale(scale)
         visibility = if (enabled) VISIBLE else GONE
@@ -64,9 +71,18 @@ class ReaderBubbleOverlayView(
         if (!enabled || blocks.isEmpty()) return
         val image = imageView() ?: return
         fill.alpha = (255f * backgroundOpacity).toInt().coerceIn(0, 255)
-        for (block in blocks) {
-            if (block.arabic.isBlank()) continue
-            val original = getScreenRect(block, image) ?: continue
+        val projected = blocks.mapNotNull { block ->
+            if (block.arabic.isBlank()) null else getScreenRect(block, image)?.let { block to it }
+        }
+        val occupied = mutableListOf<RectF>()
+        if (mode != ReaderTranslationMode.LEGACY) occupied += projected.map { it.second }
+        for ((block, original) in projected) {
+            if (mode != ReaderTranslationMode.LEGACY) {
+                if (mode == ReaderTranslationMode.SMART_REPLACE && drawSafeInnerText(canvas, block, original)) continue
+                drawSubtitle(canvas, block, original, occupied, mode == ReaderTranslationMode.DUAL_LANGUAGE)
+                continue
+            }
+            textPaint.color = Color.rgb(15, 24, 35)
             // OCR detects glyph bounds, not bubble contours. Pad conservatively rather than
             // covering an entire speech balloon (which may overlap drawings or another box).
             val box = RectF(original)
@@ -85,6 +101,100 @@ class ReaderBubbleOverlayView(
             canvas.translate(box.left + padding, y)
             layout.draw(canvas)
             canvas.restoreToCount(checkpoint)
+        }
+    }
+
+    private fun drawSafeInnerText(canvas: Canvas, block: TranslatedTextBlock, box: RectF): Boolean {
+        val ink = block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() } ?: return false
+        val padding = (min(box.width(), box.height()) * 0.10f).coerceAtLeast(2f * screenDensity)
+        val usableWidth = (box.width() - padding * 2).toInt()
+        val usableHeight = (box.height() - padding * 2).toInt()
+        if (usableWidth < 12 || usableHeight < 12) return false
+        textPaint.color = Color.rgb(15, 24, 35)
+        val text = fitText(block.arabic, usableWidth, usableHeight, false) ?: return false
+        val scaleX = box.width() / (block.right - block.left)
+        val scaleY = box.height() / (block.bottom - block.top)
+        if (!scaleX.isFinite() || !scaleY.isFinite()) return false
+        // Check all spans before covering anything. The reader bitmap stays untouched.
+        if (ink.spans.any { it.left < block.left || it.right > block.right ||
+                it.top < block.top || it.bottom > block.bottom }
+        ) return false
+        val checkpoint = canvas.save()
+        canvas.clipRect(box)
+        erasePaint.color = ink.color
+        for (span in ink.spans) {
+            canvas.drawRect(
+                box.left + (span.left - block.left) * scaleX,
+                box.top + (span.top - block.top) * scaleY,
+                box.left + (span.right - block.left) * scaleX,
+                box.top + (span.bottom - block.top) * scaleY,
+                erasePaint,
+            )
+        }
+        canvas.translate(box.left + padding, box.top + (box.height() - text.height) / 2)
+        text.draw(canvas)
+        canvas.restoreToCount(checkpoint)
+        return true
+    }
+
+    private fun drawSubtitle(
+        canvas: Canvas, block: TranslatedTextBlock, anchor: RectF, occupied: MutableList<RectF>, dual: Boolean,
+    ) {
+        val margin = 5f * screenDensity
+        val padding = 6f * screenDensity
+        val cardWidth = min(width - 2 * margin, max(116f * screenDensity, min(anchor.width(), 255f * screenDensity)))
+        if (cardWidth <= 2 * padding) return
+        val inner = (cardWidth - 2 * padding).toInt()
+        val maxHeight = min((height * 0.24f).toInt(), (116 * screenDensity).toInt())
+        if (maxHeight < 16 * scaledDensity) return
+        textPaint.color = Color.WHITE
+        // StaticLayout draws with its paint at draw time; keep one shared color but set each size on drawing.
+        val source = if (dual && block.original.isNotBlank()) {
+            fitText(block.original, inner, maxHeight / 2, true) ?: return
+        } else null
+        val sourceSize = textPaint.textSize
+        val arabic = fitText(block.arabic, inner, maxHeight - (source?.height ?: 0), false) ?: return
+        val arabicSize = textPaint.textSize
+        val totalHeight = arabic.height + (source?.height ?: 0) + 2 * padding + if (source == null) 0f else margin
+        val left = (anchor.centerX() - cardWidth / 2).coerceIn(margin, width - margin - cardWidth)
+        val below = anchor.bottom + margin
+        val above = anchor.top - totalHeight - margin
+        val y = sequenceOf(below, above).firstOrNull {
+            val candidate = RectF(left, it, left + cardWidth, it + totalHeight)
+            it >= margin && it + totalHeight <= height - margin && occupied.none { used -> RectF.intersects(used, candidate) }
+        } ?: return
+        val card = RectF(left, y, left + cardWidth, y + totalHeight)
+        occupied += card
+        val saved = canvas.save()
+        canvas.drawRoundRect(card, padding, padding, subtitlePaint)
+        canvas.translate(left + padding, y + padding)
+        if (source != null) {
+            textPaint.textSize = sourceSize
+            textPaint.color = Color.rgb(171, 227, 255)
+            source.draw(canvas)
+            canvas.translate(0f, source.height + margin)
+        }
+        textPaint.textSize = arabicSize
+        textPaint.color = Color.WHITE
+        arabic.draw(canvas)
+        canvas.restoreToCount(saved)
+    }
+
+    private fun fitText(text: String, width: Int, height: Int, source: Boolean): StaticLayout? {
+        if (width < 1 || height < 1 || text.isEmpty()) return null
+        val smallest = 10f * scaledDensity
+        var size = (if (source) 14f else 21f) * scaledDensity * fontScale
+        size = size.coerceAtLeast(smallest)
+        while (true) {
+            textPaint.textSize = size
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setTextDirection(if (source) TextDirectionHeuristics.FIRSTSTRONG_LTR else TextDirectionHeuristics.RTL)
+                .setIncludePad(false)
+                .build()
+            if (layout.height <= height) return layout
+            if (size <= smallest) return null
+            size = (size * .86f).coerceAtLeast(smallest)
         }
     }
 

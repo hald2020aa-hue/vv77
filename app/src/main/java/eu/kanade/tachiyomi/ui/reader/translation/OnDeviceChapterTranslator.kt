@@ -67,6 +67,7 @@ data class TranslatedTextBlock(
     val right: Float,
     val bottom: Float,
     val bubbleDetected: Boolean = false,
+    val inkMask: TranslationInkMask? = null,
 )
 
 data class TranslatedReaderPage(
@@ -352,6 +353,9 @@ class OnDeviceChapterTranslator(context: Context) {
                     detectSpeechBalloonRegion(pixels, sw, sh, box,
                         glyphBoxes.filterIndexed { i, _ -> i != index })
                 }
+                val mask = if (detected != null) withContext(Dispatchers.Default) {
+                    safeLightBubbleInk(pixels, sw, sh, box, detected)
+                } else null
                 val tileRect = detected ?: box
                 val fullRect = ocrTileToPageRect(
                     tileRect.left, tileRect.top, tileRect.right, tileRect.bottom,
@@ -360,6 +364,10 @@ class OnDeviceChapterTranslator(context: Context) {
                 blocks += TranslatedTextBlock(
                     raw, arabic, fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
                     bubbleDetected = detected != null,
+                    inkMask = mask?.copy(spans = mask.spans.map {
+                        val projected = ocrTileToPageRect(it.left, it.top, it.right, it.bottom, slice)
+                        NormalizedBubbleRect(projected.left, projected.top, projected.right, projected.bottom)
+                    }),
                 )
             }
             true

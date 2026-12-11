@@ -100,6 +100,7 @@ import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.translation.OnDeviceChapterTranslator
+import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.SourceTextLanguage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -1105,6 +1106,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun showReaderTranslateActions() {
         val entries = arrayOf(
             getString(R.string.v6_translation_page),
+            getString(R.string.vnext_display_mode),
             getString(R.string.vnext_translate_reset),
             getString(R.string.v6_translation_stop),
         )
@@ -1112,11 +1114,12 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             .setItems(entries) { _, index ->
                 when (index) {
                     0 -> showCurrentPageTranslation()
-                    1 -> {
+                    1 -> chooseTranslationMode()
+                    2 -> {
                         translationUiPrefs.edit().remove("vnext_button_x").remove("vnext_button_y").apply()
                         placeReaderTranslateButton()
                     }
-                    2 -> {
+                    3 -> {
                         translationJob?.cancel()
                         refreshReaderTranslateButton()
                     }
@@ -1162,7 +1165,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val progress = chapterTranslator.progress.value
         val result = progress.pageFor(page.chapter.chapter.id, page.index)
         if (result?.error == null && result?.blocks?.isNotEmpty() == true) {
-            translationShown = !translationShown
+            val reopenPanel = translationMode() == ReaderTranslationMode.TRANSLATION_PANEL && !translationPanelOpen
+            translationShown = reopenPanel || !translationShown
+            if (reopenPanel) translationPanelOpen = true
             refreshTranslationOverlays()
             refreshTranslationBanner()
             refreshReaderTranslateButton()
@@ -1412,6 +1417,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             translationShown && blocks.isNotEmpty(),
             translationUiPrefs.getFloat("opacity", .83f),
             translationUiPrefs.getFloat("font_scale", 1f),
+            translationMode(),
         )
     }
 
@@ -1424,6 +1430,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             }
         }
         visit(binding.viewerContainer)
+        refreshTranslationPanel()
     }
 
     /** Fine-grained appearance controls, saved separately from reader and source settings. */
@@ -1575,6 +1582,10 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             setText(R.string.vnext_translate_show_button)
             isChecked = translationUiPrefs.getBoolean("vnext_show_translation_button", true)
         }
+        val modeChoice = androidx.appcompat.widget.AppCompatButton(this).apply {
+            setText(R.string.vnext_display_mode)
+            setOnClickListener { chooseTranslationMode() }
+        }
         val reset = androidx.appcompat.widget.AppCompatButton(this).apply {
             setText(R.string.vnext_translate_reset)
             setOnClickListener {
@@ -1592,6 +1603,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             addView(opacityBar)
             if (BuildConfig.FLAVOR == "dev") {
                 addView(showButton)
+                addView(modeChoice)
                 addView(reset)
             }
         }
@@ -1632,7 +1644,154 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
     }
 
+    private var translationPanelOpen = true
+    private var translationPanel: LinearLayout? = null
+    private var translationPanelText: TextView? = null
+    private var translationPanelScroll: android.widget.ScrollView? = null
+    private var translationPanelLanguage = 0 // 0 both, 1 Arabic, 2 original
+    private var translationPanelLastPage: Pair<Long, Int>? = null
+
+    private fun translationMode(): ReaderTranslationMode {
+        val default = if (BuildConfig.FLAVOR == "dev") ReaderTranslationMode.SMART_REPLACE else ReaderTranslationMode.LEGACY
+        return ReaderTranslationMode.fromStored(translationUiPrefs.getString("vnext_translation_mode", null), default)
+    }
+
+    private fun chooseTranslationMode() {
+        val modes = ReaderTranslationMode.entries
+        val titles = modes.map {
+            getString(when (it) {
+                ReaderTranslationMode.SMART_REPLACE -> R.string.vnext_mode_smart
+                ReaderTranslationMode.DUAL_LANGUAGE -> R.string.vnext_mode_dual
+                ReaderTranslationMode.BUBBLE_SUBTITLE -> R.string.vnext_mode_subtitle
+                ReaderTranslationMode.TRANSLATION_PANEL -> R.string.vnext_mode_panel
+                ReaderTranslationMode.LEGACY -> R.string.vnext_mode_legacy
+            })
+        }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.vnext_display_mode)
+            .setSingleChoiceItems(titles, modes.indexOf(translationMode())) { dialog, index ->
+                translationUiPrefs.edit().putString("vnext_translation_mode", modes[index].name).apply()
+                translationPanelOpen = true
+                refreshTranslationOverlays()
+                refreshReaderTranslateButton()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun refreshTranslationPanel() {
+        val page = translatedPage
+        val pageKey = page?.translationKey()
+        if (pageKey == null || translationMode() != ReaderTranslationMode.TRANSLATION_PANEL ||
+            !translationShown || !translationPanelOpen
+        ) {
+            translationPanel?.isVisible = false
+            return
+        }
+        val result = chapterTranslator.progress.value.pageFor(pageKey.first, pageKey.second)
+        val lines = result?.blocks.orEmpty().filter { it.original.isNotBlank() || it.arabic.isNotBlank() }
+        if (lines.isEmpty()) {
+            translationPanel?.isVisible = false
+            return
+        }
+        val text = lines.mapIndexed { index, block ->
+            val dialogue = when (translationPanelLanguage) {
+                1 -> block.arabic
+                2 -> block.original
+                else -> listOf(block.original, block.arabic).joinToString("\n")
+            }
+            "${index + 1}. $dialogue"
+        }.joinToString("\n\n")
+
+        val panel = translationPanel ?: createTranslationPanel()
+        if (translationPanelText?.text?.toString() != text) translationPanelText?.text = text
+        if (translationPanelLastPage != pageKey) {
+            translationPanelScroll?.scrollTo(0, 0)
+            translationPanelLastPage = pageKey
+        }
+        val host = panel.parent as? FrameLayout
+        val insets = host?.rootWindowInsetsCompat?.ignoredSystemInsets
+        val compactHeight = ((host?.height ?: 0) * .28f).toInt()
+        val height = if (compactHeight > 0) compactHeight.coerceIn(110.dpToPx, 210.dpToPx) else 160.dpToPx
+        val bottom = (insets?.bottom ?: 0) + 12.dpToPx
+        val params = panel.layoutParams as FrameLayout.LayoutParams
+        if (params.height != height || params.bottomMargin != bottom) {
+            params.height = height
+            params.bottomMargin = bottom
+            panel.layoutParams = params
+        }
+        panel.isVisible = true
+    }
+
+    private fun createTranslationPanel(): LinearLayout {
+        val host = findViewById<FrameLayout>(android.R.id.content)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = 5.dpToPx.toFloat()
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(16, 24, 40))
+                cornerRadius = 12.dpToPx.toFloat()
+            }
+        }
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun action(label: Int, run: () -> Unit) {
+            controls.addView(androidx.appcompat.widget.AppCompatButton(this).apply {
+                setText(label)
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setPadding(2.dpToPx, 0, 2.dpToPx, 0)
+                minWidth = 0
+                minimumWidth = 0
+                setOnClickListener { run() }
+            }, LinearLayout.LayoutParams(0, 48.dpToPx, 1f))
+        }
+        action(R.string.vnext_panel_languages) {
+            val title = arrayOf(R.string.vnext_mode_dual, R.string.vnext_panel_arabic, R.string.vnext_panel_original)
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setSingleChoiceItems(title.map { getString(it) }.toTypedArray(), translationPanelLanguage) { dialog, which ->
+                    translationPanelLanguage = which
+                    refreshTranslationPanel()
+                    dialog.dismiss()
+                }.show()
+        }
+        action(android.R.string.copy) {
+            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+            val text = translationPanelText?.text ?: return@action
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(getString(R.string.vnext_mode_panel), text))
+        }
+        action(R.string.vnext_panel_edit) { editCurrentPageArabic() }
+        action(R.string.vnext_panel_hide) {
+            translationPanelOpen = false
+            refreshTranslationPanel()
+        }
+        panel.addView(controls, LinearLayout.LayoutParams(-1, 48.dpToPx))
+        val text = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setPadding(10.dpToPx, 4.dpToPx, 10.dpToPx, 10.dpToPx)
+            setTextIsSelectable(true)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(text) }
+        panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        host.addView(panel, FrameLayout.LayoutParams(-1, 160.dpToPx, Gravity.BOTTOM).apply {
+            leftMargin = 12.dpToPx
+            rightMargin = 12.dpToPx
+        })
+        translationPanel = panel
+        translationPanelText = text
+        translationPanelScroll = scroll
+        return panel
+    }
+
     private fun showCurrentPageTranslation() {
+        if (translationMode() == ReaderTranslationMode.TRANSLATION_PANEL) {
+            translationPanelOpen = true
+            translationShown = true
+            refreshTranslationOverlays()
+            refreshReaderTranslateButton()
+            return
+        }
         val page = translatedPage
         val result = page?.let { chapterTranslator.progress.value.pageFor(it.chapter.chapter.id, it.index) }
         val content = result?.text?.ifBlank { "لم يُعثر على نص في هذه الصفحة" }

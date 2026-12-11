@@ -10,6 +10,12 @@ data class V9SpreadPageSlot(val left: Float, val top: Float, val width: Float, v
         right = left + block.right * width,
         top = top + block.top * height,
         bottom = top + block.bottom * height,
+        inkMask = block.inkMask?.let { mask ->
+            mask.copy(spans = mask.spans.map {
+                NormalizedBubbleRect(left + it.left * width, top + it.top * height,
+                    left + it.right * width, top + it.bottom * height)
+            })
+        },
     )
 }
 

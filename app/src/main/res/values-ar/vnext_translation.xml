@@ -6,4 +6,15 @@
     <string name="vnext_translate_show_cached">إظهار الترجمة المحفوظة</string>
     <string name="vnext_translate_reset">إعادة ضبط موضع زر الترجمة</string>
     <string name="vnext_translate_show_button">إظهار زر الترجمة العائم</string>
+    <string name="vnext_display_mode">طريقة عرض الترجمة</string>
+    <string name="vnext_mode_smart">الاستبدال الذكي</string>
+    <string name="vnext_mode_dual">عرض اللغتين</string>
+    <string name="vnext_mode_subtitle">الترجمة أسفل الفقاعة</string>
+    <string name="vnext_mode_panel">لوحة الترجمة</string>
+    <string name="vnext_mode_legacy">العرض القديم</string>
+    <string name="vnext_panel_languages">اللغة</string>
+    <string name="vnext_panel_arabic">العربية فقط</string>
+    <string name="vnext_panel_original">النص الأصلي فقط</string>
+    <string name="vnext_panel_edit">تصحيح</string>
+    <string name="vnext_panel_hide">إخفاء</string>
 </resources>

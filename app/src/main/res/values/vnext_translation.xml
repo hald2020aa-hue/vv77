@@ -6,4 +6,15 @@
     <string name="vnext_translate_show_cached">Show cached translation</string>
     <string name="vnext_translate_reset">Reset translation button position</string>
     <string name="vnext_translate_show_button">Show floating translation button</string>
+    <string name="vnext_display_mode">Translation display mode</string>
+    <string name="vnext_mode_smart">Smart Replace</string>
+    <string name="vnext_mode_dual">Dual Language</string>
+    <string name="vnext_mode_subtitle">Bubble Subtitle</string>
+    <string name="vnext_mode_panel">Translation Panel</string>
+    <string name="vnext_mode_legacy">Legacy overlay</string>
+    <string name="vnext_panel_languages">Language</string>
+    <string name="vnext_panel_arabic">Arabic only</string>
+    <string name="vnext_panel_original">Original only</string>
+    <string name="vnext_panel_edit">Correct</string>
+    <string name="vnext_panel_hide">Hide</string>
 </resources>

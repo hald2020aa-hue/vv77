@@ -57,6 +57,7 @@ class V9ChapterTranslationCache(context: Context) {
                                 left = coords.left, top = coords.top,
                                 right = coords.right, bottom = coords.bottom,
                                 bubbleDetected = b.optBoolean("bubble", false),
+                                inkMask = readInkMask(b),
                             ))
                         }
                     }
@@ -68,11 +69,30 @@ class V9ChapterTranslationCache(context: Context) {
         }.getOrDefault(emptyMap())
     }
 
+    private fun readInkMask(block: JSONObject): TranslationInkMask? {
+        val ink = block.optJSONArray("ink") ?: return null
+        if (ink.length() !in 1..MAX_INK_SPANS || !block.has("inkColor")) return null
+        val spans = buildList {
+            for (i in 0 until ink.length()) {
+                val point = ink.optJSONArray(i) ?: return null
+                add(normalizedBubbleRect(
+                    point.optDouble(0).toFloat(), point.optDouble(1).toFloat(),
+                    point.optDouble(2).toFloat(), point.optDouble(3).toFloat(),
+                ) ?: return null)
+            }
+        }
+        val color = block.optInt("inkColor")
+        if ((color ushr 24) != 255) return null
+        return TranslationInkMask(color, spans)
+    }
+
     suspend fun write(chapter: ReaderChapter, source: SourceTextLanguage, saved: Map<Int, TranslatedReaderPage>) = withContext(Dispatchers.IO) {
         if (saved.isEmpty()) return@withContext
         root.mkdirs()
         val file = AtomicFile(File(root, "${key(chapter, source)}.json"))
         val pages = JSONArray()
+        // Masks are optional. Keep text reusable even for chapters with many masked bubbles.
+        var remainingInkSpans = 4_000
         saved.values.asSequence().filter { hasReadableTranslation(it) }.sortedBy { it.pageIndex }.take(500).forEach { page ->
             val blocks = JSONArray()
             page.blocks.take(150).forEach { b ->
@@ -81,6 +101,16 @@ class V9ChapterTranslationCache(context: Context) {
                     put("l", b.left.toDouble()); put("t", b.top.toDouble())
                     put("r", b.right.toDouble()); put("b", b.bottom.toDouble())
                     put("bubble", b.bubbleDetected)
+                    b.inkMask?.takeIf { it.spans.size in 1..minOf(remainingInkSpans, MAX_INK_SPANS) }?.let { ink ->
+                        remainingInkSpans -= ink.spans.size
+                        put("inkColor", ink.color)
+                        put("ink", JSONArray().apply {
+                            ink.spans.take(MAX_INK_SPANS).forEach { span ->
+                                put(JSONArray().put(span.left.toDouble()).put(span.top.toDouble())
+                                    .put(span.right.toDouble()).put(span.bottom.toDouble()))
+                            }
+                        })
+                    }
                 })
             }
             pages.put(JSONObject().put("index", page.pageIndex).put("blocks", blocks))
