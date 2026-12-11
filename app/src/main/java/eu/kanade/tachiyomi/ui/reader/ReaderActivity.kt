@@ -99,6 +99,7 @@ import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.AddToLibra
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
+import eu.kanade.tachiyomi.ui.reader.translation.NormalizedBubbleRect
 import eu.kanade.tachiyomi.ui.reader.translation.OnDeviceChapterTranslator
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderModelDownload
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationPrefs
@@ -223,7 +224,12 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private var menuTemporarilyVisible = false
 
     // V6 is deliberately opt-in. Only text is cached in memory; original images stay untouched.
-    private val chapterTranslator by lazy { OnDeviceChapterTranslator(applicationContext) }
+    private val chapterTranslator by lazy {
+        OnDeviceChapterTranslator(applicationContext) { page, original, bubble ->
+            !plusPrivateMode() && translationEdits.hasCorrections() &&
+                translationCorrectionKey(page, original, bubble)?.let(translationEdits::correction) != null
+        }
+    }
     private var translationJob: Job? = null
     private var translatedPage: ReaderPage? = null
     private var translationBanner: TextView? = null
@@ -1317,11 +1323,19 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private val translationEdits by lazy { ReaderTranslationEdits(applicationContext) }
 
     private fun translationCorrectionKey(page: ReaderPage, block: TranslatedTextBlock): String? {
-        val manga = viewModel.manga ?: return null
-        if (manga.url.isBlank() || page.chapter.chapter.url.isBlank() || block.original.isBlank()) return null
         val bubble = normalizedBubbleRect(block.left, block.top, block.right, block.bottom) ?: return null
+        return translationCorrectionKey(page, block.original, bubble)
+    }
+
+    private fun translationCorrectionKey(
+        page: ReaderPage,
+        original: String,
+        bubble: NormalizedBubbleRect,
+    ): String? {
+        val manga = viewModel.manga ?: return null
+        if (manga.url.isBlank() || page.chapter.chapter.url.isBlank() || original.isBlank()) return null
         return ReaderTranslationEdits.correctionKey(
-            manga.source, manga.url, page.chapter.chapter.url, page.index, page.url, block.original, bubble,
+            manga.source, manga.url, page.chapter.chapter.url, page.index, page.url, original, bubble,
         )
     }
 

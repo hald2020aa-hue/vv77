@@ -12,6 +12,15 @@ data class TranslationInkMask(
     val spanColors: List<Int>? = null,
 )
 
+internal fun combineDialogueInk(masks: List<TranslationInkMask?>): TranslationInkMask? {
+    if (masks.size <= 1) return masks.singleOrNull()
+    val available = masks.filterNotNull()
+    if (available.size != masks.size || available.sumOf { it.spans.size } > MAX_INK_SPANS) return null
+    val spans = available.flatMap { it.spans }
+    val colors = available.flatMap { mask -> mask.spanColors ?: List(mask.spans.size) { mask.color } }
+    return TranslationInkMask(available.first().color, spans, colors)
+}
+
 /** Conservative grayscale/light-ink mask. Decline complex art, touching outlines or oversized glyph masks. */
 internal fun safeLightBubbleInk(
     pixels: IntArray,

@@ -96,7 +96,10 @@ data class ChapterTranslationProgress(
  * Existing chapter files and page bitmaps are NEVER written back or replaced. Text only in RAM.
  * Translation is opt-in because the first use may download a language model and consume data.
  */
-class OnDeviceChapterTranslator(context: Context) {
+class OnDeviceChapterTranslator(
+    context: Context,
+    private val hasSavedFragmentEdit: (ReaderPage, String, NormalizedBubbleRect) -> Boolean = { _, _, _ -> false },
+) {
     private val cache = V9ChapterTranslationCache(context.applicationContext)
     private var activeLanguage: SourceTextLanguage = SourceTextLanguage.ENGLISH
     private val _progress = MutableStateFlow(ChapterTranslationProgress())
@@ -197,7 +200,7 @@ class OnDeviceChapterTranslator(context: Context) {
                     message = "OCR ثم الترجمة العربية: الصفحة ${pageIndex + 1} من ${pages.size}",
                 )
                 val translated = try {
-                    withTimeoutOrNull(120_000L) { translatePage(page, reader, englishTranslator, arabicTranslator) }
+                    withTimeoutOrNull(120_000L) { translatePage(page, reader, englishTranslator, arabicTranslator, allowDiskCache) }
                         ?: TranslatedReaderPage(page.index, emptyList(), "انتهت مهلة OCR أو الترجمة للصفحة")
                 } catch (e: CancellationException) {
                     throw e
@@ -320,6 +323,7 @@ class OnDeviceChapterTranslator(context: Context) {
         recognizer: TextRecognizer,
         toEnglish: Translator?,
         toArabic: Translator,
+        respectSavedEdits: Boolean,
     ): TranslatedReaderPage {
         val blocks = mutableListOf<TranslatedTextBlock>()
         scanOcrFrames(page) { bitmap, slice ->
@@ -357,26 +361,52 @@ class OnDeviceChapterTranslator(context: Context) {
                 NormalizedBubbleRect(rect.left.toFloat() / bitmap.width, rect.top.toFloat() / bitmap.height,
                     rect.right.toFloat() / bitmap.width, rect.bottom.toFloat() / bitmap.height)
             }
-            for ((index, data) in valid.withIndex()) {
+            val fragments = glyphBoxes.mapIndexed { index, box -> OcrDialogueFragment(valid[index].third, box) }
+            val owned = valid.indices.filterTo(mutableSetOf()) { index ->
+                val center = slice.start + valid[index].second.centerY().toFloat() / bitmap.height * slice.height
+                center >= slice.keepStart && center < slice.keepEnd
+            }
+            val groups = if (activeLanguage == SourceTextLanguage.ENGLISH) withContext(Dispatchers.Default) {
+                groupEnglishDialogue(fragments, owned) { indices, extent ->
+                    val contour = detectSpeechBalloonRegion(
+                        pixels, sw, sh, extent, glyphBoxes.filterIndexed { index, _ -> index !in indices },
+                    )
+                    // Never hide an existing human correction by changing its source text or region key.
+                    val protected = contour != null && respectSavedEdits && indices.any { index ->
+                        val glyph = glyphBoxes[index]
+                        val oldRegion = detectSpeechBalloonRegion(
+                            pixels, sw, sh, glyph, glyphBoxes.filterIndexed { other, _ -> other != index },
+                        ) ?: glyph
+                        val previous = ocrTileToPageRect(oldRegion.left, oldRegion.top, oldRegion.right, oldRegion.bottom, slice)
+                        hasSavedFragmentEdit(page, fragments[index].text,
+                            NormalizedBubbleRect(previous.left, previous.top, previous.right, previous.bottom))
+                    }
+                    if (protected) null else contour
+                }
+            } else owned.sorted().map { index ->
+                val fragment = fragments[index]
+                OcrDialogueGroup(listOf(index), fragment.text, fragment.glyph)
+            }
+            for (group in groups) {
                 coroutineContext.ensureActive()
-                val rect = data.second
-                // Adjacent tiles overlap; each OCR block is owned by exactly
-                // one tile. Otherwise the Arabic overlay would duplicate it.
-                val blockCenterSourceY = slice.start + rect.centerY().toFloat() / bitmap.height * slice.height
-                if (blockCenterSourceY < slice.keepStart || blockCenterSourceY >= slice.keepEnd) continue
-                val raw = data.third
+                val raw = group.text
                 val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
                     toEnglish.translate(raw).awaitTask()
                 } else raw
                 val arabic = toArabic.translate(english).awaitTask()
-                val box = glyphBoxes[index]
-                val detected = withContext(Dispatchers.Default) {
+                val box = group.glyph
+                val detected = group.contour ?: withContext(Dispatchers.Default) {
                     detectSpeechBalloonRegion(pixels, sw, sh, box,
-                        glyphBoxes.filterIndexed { i, _ -> i != index })
+                        glyphBoxes.filterIndexed { index, _ -> index !in group.indices })
                 }
                 val mask = if (detected != null) withContext(Dispatchers.Default) {
-                    safeLightBubbleInk(pixels, sw, sh, box, detected)
-                        ?: safeGradientBubbleInk(pixels, sw, sh, box, detected)
+                    val masks = group.indices.map { index ->
+                        val glyph = glyphBoxes[index]
+                        safeLightBubbleInk(pixels, sw, sh, glyph, detected)
+                            ?: safeGradientBubbleInk(pixels, sw, sh, glyph, detected)
+                    }
+                    // Never erase the gap between separate OCR fragments or partly hide a group.
+                    combineDialogueInk(masks)
                 } else null
                 val tileRect = detected ?: box
                 val fullRect = ocrTileToPageRect(
