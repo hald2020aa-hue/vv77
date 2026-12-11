@@ -91,7 +91,15 @@ jobs:
           python3 qa/core/check_neon_reference_refined.py
           python3 qa/core/check_ultimate_plus.py
       - name: Run unit tests and compile debug APKs
-        run: ./gradlew -Pjh.arm64Only=true --no-daemon testDevDebugUnitTest verifySingleArm64DevApk --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_memory=()
+          if [[ "$GITHUB_REF" == "refs/heads/feature/ultimate-plus-vnext-smart-translation" || "${GITHUB_HEAD_REF:-}" == "feature/ultimate-plus-vnext-smart-translation" ]]; then
+            # Give D8 more headroom without changing local defaults or other editions.
+            gradle_memory+=("-Dorg.gradle.jvmargs=-Xmx4096m" "--max-workers=2")
+          fi
+          ./gradlew "${gradle_memory[@]}" -Pjh.arm64Only=true --no-daemon testDevDebugUnitTest verifySingleArm64DevApk --stacktrace
       - name: Verify single APK integrity and debug signature
         run: |
           set -euo pipefail

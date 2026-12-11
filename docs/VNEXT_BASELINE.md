@@ -65,3 +65,7 @@ A chapter translation session used page index alone in multiple reader UI consum
 - Paged and Webtoon readers share a defensive resume policy for stale progress after a source changes page counts. An unloaded or empty chapter cannot be indexed. Spread shifting also tolerates an adapter with no current item.
 - Switching into two-page mode now anchors on the selected page of the active chapter, not the slider value (which can refer to the trailing half). No progress fields, migrations, or incognito policy changed.
 - Regression fixtures exercise valid, negative, shortened and empty chapters. Verify real fold/unfold while moving between single and double spreads, and separately measure Webtoon intra-page scroll offset and zoom restoration; these are not covered by the new JVM tests.
+
+## Development CI and upgrade safety
+- Run 48854596564 ran out of Java heap in D8 external dex merging. The VNEXT quality gate gives Gradle 4 GiB and caps it at two workers on VNEXT only, leaving local defaults and the test/APK tasks unchanged. Check the new run before calling this resolved.
+- Successful development runs 48847888340 and 48851667124 both used temporary debug signing with different certificate SHA-256 digests. These APKs are not interchangeable updates. Before offering an in-place update, match the installed package and signing certificate, verify the candidate version code, and test against a backed-up non-production installation. Do not uninstall to work around a signature mismatch.
