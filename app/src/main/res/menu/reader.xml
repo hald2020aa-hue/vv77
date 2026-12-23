@@ -15,8 +15,11 @@
         android:title="ترجمة تلقائية عند فتح الفصل: تشغيل أو إيقاف"
         app:showAsAction="never" />
     <item android:id="@+id/action_translation_edit"
-        android:title="تصحيح العربية داخل الفقاعة"
+        android:title="@string/studio_editor"
         app:showAsAction="never" />
+    <item android:id="@+id/action_studio_offline" android:title="@string/studio_offline_title" app:showAsAction="never" />
+    <item android:id="@+id/action_studio_export" android:title="@string/studio_export_title" app:showAsAction="never" />
+    <item android:id="@+id/action_studio_context" android:title="@string/studio_context_title" app:showAsAction="never" />
     <item android:id="@+id/action_translation_diagnostics"
         android:title="تشخيص أخطاء الترجمة"
         app:showAsAction="never" />

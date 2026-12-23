@@ -1,0 +1,12 @@
+BubblePop speech balloon segmentation model, authored by letmutex:
+https://github.com/letmutex/bubble-pop
+Upstream commit 4d061822eb75994f8d9cc9c610d518654a8e4df0.
+FP32 conversion provided by xulihang:
+https://github.com/xulihang/speech-balloon-segmentation
+Pinned commit a6a5abae641891e80ef6eaf28d307c808ad5657d.
+The upstream FP16 weight SHA256 equals the conversion repository's FP16 weight
+(2c1a2cec608ba68ed1e2326570d47622db5920127bf53a80e713d393c74192d7).
+FP32 conversion SHA256:
+6a3973677f55b4cac1618714e0565af5f41c9a2158068353abd98e115de4e319.
+Distributed under Apache License, Version 2.0. See LICENSE.bubble-pop.
+Android adaptation by Manga Virus AI Studio; model weights unmodified.

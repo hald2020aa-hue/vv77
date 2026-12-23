@@ -22,6 +22,8 @@ if (gradle.startParameter.taskRequests.toString().contains("Standard")) {
 }
 
 // For the user-requested single APK build. Other variants retain their original ABI options.
+// AI Studio is separately installable while the VNEXT 118 release stays unchanged.
+val studioPreview = providers.gradleProperty("jh.studioPreview").map { it.toBoolean() }.getOrElse(true)
 val arm64Only = providers.gradleProperty("jh.arm64Only").map { it.toBoolean() }.getOrElse(false)
 val supportedAbis = if (arm64Only) setOf("arm64-v8a") else setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
 
@@ -52,6 +54,8 @@ android {
         minSdk = AndroidVersions.minSdk
         targetSdk = AndroidVersions.targetSdk
         applicationId = "eu.kanade.tachiyomi"
+        manifestPlaceholders["studioAppLabel"] = "@string/app_name"
+        manifestPlaceholders["studioLauncherLabel"] = "@string/app_short_name"
         versionCode = AndroidVersions.versionCode
         versionName = AndroidVersions.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -133,10 +137,13 @@ android {
         create("dev") {
             // Preserves the exact V8 debug app package:
             // eu.kanade.tachiyomi.enhanced.debugJ2K (do not change this identity).
-            applicationIdSuffix = ".enhanced" + designSuffixes.getValue(design)
-            // Incremented for V22 so Android accepts the dev update over V21.
-            versionCode = AndroidVersions.versionCode + 5
-            versionNameSuffix = "-vnext-chapter-storage-fix"
+            applicationIdSuffix = ".enhanced" + designSuffixes.getValue(design) + if (studioPreview) ".studio" else ""
+            if (studioPreview) {
+                manifestPlaceholders["studioAppLabel"] = "@string/studio_preview_label"
+                manifestPlaceholders["studioLauncherLabel"] = "@string/studio_preview_label"
+            }
+            versionCode = AndroidVersions.versionCode + 6
+            versionNameSuffix = "-ai-studio-v1"
         }
     }
 
@@ -164,6 +171,7 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     testImplementation("junit:junit:4.13.2")
     // Compose
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -345,6 +353,19 @@ dependencies {
     implementation("com.github.PhilJay:MPAndroidChart:v3.1.0")
 }
 
+// Pin and verify model bytes during a build instead of committing mutable download artifacts.
+val fetchStudioBalloonModel by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    val interpreter = if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
+    commandLine(interpreter, "scripts/fetch_studio_balloon_model.py")
+    inputs.file(rootProject.file("scripts/fetch_studio_balloon_model.py"))
+    outputs.file(file("src/main/assets/studio-balloon/model_fp32.onnx"))
+    outputs.upToDateWhen { false } // always validate the checksum
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(fetchStudioBalloonModel)
+}
+
 tasks {
     // See https://kotlinlang.org/docs/reference/experimental.html#experimental-status-of-experimental-api(-markers)
     withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
@@ -392,7 +413,7 @@ tasks {
     }
 
     preBuild {
-        dependsOn(formatKotlin, copyHebrewStrings)
+        dependsOn(formatKotlin, copyHebrewStrings, fetchStudioBalloonModel)
     }
 }
 

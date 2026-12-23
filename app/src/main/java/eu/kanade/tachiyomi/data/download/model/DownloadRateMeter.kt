@@ -53,4 +53,6 @@ data class DownloadTransferStats(
     val receivedBytes: Long = 0L,
     val knownChapterBytes: Long? = null,
     val speedBytesPerSecond: Long = 0L,
+    val savedBytes: Long = 0L,
+    val estimatedRemainingSeconds: Long? = null,
 )

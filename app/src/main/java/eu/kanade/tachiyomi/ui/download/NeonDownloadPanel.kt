@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -471,7 +473,9 @@ private fun NeonChapterDownloadRow(
     onPrioritize: (Download) -> Unit,
 ) {
     val stats by row.download.transferStats.collectAsState()
+    val failures by row.download.pageFailures.collectAsState()
     var expanded by remember { mutableStateOf(false) }
+    var showFailures by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val colors = if (row.status == Download.State.DOWNLOADING && !row.paused) colorsFor(row)
         else listOf(Color(0xFF4C627E), Color(0xFF758AA5))
@@ -505,6 +509,13 @@ private fun NeonChapterDownloadRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${row.downloadedPages}/${row.totalPages?.toString() ?: "؟"} صفحة · ${stats.knownChapterBytes?.let(::bytesString) ?: "الحجم غير معروف"}",
                     fontSize = 11.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("محفوظ: ${bytesString(stats.savedBytes)} · ${bytesString(stats.speedBytesPerSecond)}/ث", fontSize = 11.sp, color = muted)
+                if (stats.speedBytesPerSecond > 0) stats.estimatedRemainingSeconds?.let {
+                    Text("متبقٍ تقديري: ${it / 60}د ${it % 60}ث", fontSize = 11.sp, color = muted)
+                }
+                if (failures.isNotEmpty()) TextButton(onClick = { showFailures = true }) {
+                    Text("${failures.size} صفحات فشلت • عرض السبب")
+                }
             }
             IconButton(onClick = { if (row.paused || row.status != Download.State.DOWNLOADING) onResume(row.download) else onPause(row.download) }) {
                 Icon(if (row.paused || row.status != Download.State.DOWNLOADING) Icons.Default.Download else Icons.Default.Pause,
@@ -520,6 +531,28 @@ private fun NeonChapterDownloadRow(
                 }
             }
         }
+    }
+    if (showFailures) {
+        AlertDialog(
+            onDismissRequest = { showFailures = false },
+            title = { Text("الصفحات التي لم تنزّل") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    failures.entries.sortedBy { it.key }.take(20).forEach { (page, reason) ->
+                        val description = when (reason) {
+                            "STORAGE_PERMISSION" -> "تحقق من صلاحية المجلد"
+                            "TRANSFER_OR_STORAGE" -> "تحقق من الاتصال والمساحة"
+                            "SOURCE_PAGE" -> "تعذر الحصول على الصفحة من المصدر"
+                            else -> reason
+                        }
+                        Text("الصفحة $page: $description", fontSize = 12.sp)
+                    }
+                    if (failures.size > 20) Text("… ${failures.size - 20} صفحات أخرى")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFailures = false; onResume(row.download) }) { Text("إعادة محاولة الصفحات") } },
+            dismissButton = { TextButton(onClick = { showFailures = false }) { Text("إغلاق") } },
+        )
     }
     if (confirmDelete) {
         AlertDialog(

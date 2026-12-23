@@ -45,7 +45,7 @@
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="@string/app_name"
+        android:label="${studioAppLabel}"
         android:largeHeap="true"
         android:localeConfig="@xml/locales_config"
         android:theme="@style/Theme.Tachiyomi"
@@ -63,7 +63,7 @@
         <activity
             android:name=".ui.main.MainActivity"
             android:windowSoftInputMode="adjustNothing"
-            android:label="@string/app_short_name"
+            android:label="${studioLauncherLabel}"
             android:theme="@style/Theme.Splash"
             android:exported="true">
             <intent-filter>

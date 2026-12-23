@@ -39,6 +39,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.BackEventCompat
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
 import androidx.coordinatorlayout.widget.CoordinatorLayout
@@ -85,6 +86,11 @@ import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Chapter
 import eu.kanade.tachiyomi.data.database.models.Manga
+import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.download.StudioOfflineChapterJob
+import androidx.work.WorkManager
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import eu.kanade.tachiyomi.data.preference.asImmediateFlowIn
 import eu.kanade.tachiyomi.data.preference.toggle
 import eu.kanade.tachiyomi.data.track.TrackService
@@ -109,6 +115,15 @@ import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationBackground
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationMode
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderGlossaryEntry
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslationEdits
+import eu.kanade.tachiyomi.ui.reader.translation.StudioBubbleDraft
+import eu.kanade.tachiyomi.ui.reader.translation.StudioRemoteTranslation
+import eu.kanade.tachiyomi.ui.reader.translation.StudioExportPage
+import eu.kanade.tachiyomi.ui.reader.translation.translateStudioCorrectedText
+import eu.kanade.tachiyomi.ui.reader.translation.exportStudioCbz
+import eu.kanade.tachiyomi.ui.reader.translation.StudioBubbleStore
+import eu.kanade.tachiyomi.ui.reader.translation.StudioManualBubble
+import eu.kanade.tachiyomi.ui.reader.translation.StudioBubbleEditorDialog
+import eu.kanade.tachiyomi.ui.reader.translation.decodeStudioPreview
 import eu.kanade.tachiyomi.ui.reader.translation.TranslatedTextBlock
 import eu.kanade.tachiyomi.ui.reader.translation.normalizedBubbleRect
 import eu.kanade.tachiyomi.ui.reader.translation.DialogueDirection
@@ -225,8 +240,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private var menuTemporarilyVisible = false
 
     // V6 is deliberately opt-in. Only text is cached in memory; original images stay untouched.
+    private val studioRemote by lazy { StudioRemoteTranslation(applicationContext) { plusPrivateMode() } }
     private val chapterTranslator by lazy {
-        OnDeviceChapterTranslator(applicationContext) { page, original, bubble ->
+        OnDeviceChapterTranslator(applicationContext, contextTranslator = studioRemote) { page, original, bubble ->
             !plusPrivateMode() && translationEdits.hasCorrections() &&
                 translationCorrectionKey(page, original, bubble)?.let(translationEdits::correction) != null
         }
@@ -649,6 +665,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
      */
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.reader, menu)
+        menu.findItem(R.id.action_studio_context)?.isVisible = BuildConfig.FLAVOR == "dev"
+        menu.findItem(R.id.action_studio_export)?.isVisible = BuildConfig.FLAVOR == "dev"
+        menu.findItem(R.id.action_studio_offline)?.isVisible = BuildConfig.FLAVOR == "dev"
         // Dev-only presentation of the same nine V9 translation MenuItems.
         // The standard variant keeps Android's native reader overflow unchanged.
         if (resources.getBoolean(R.bool.v4_neon_mode)) {
@@ -982,6 +1001,9 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 toast(if (enable) "الترجمة التلقائية أثناء القراءة مفعلة" else "الترجمة التلقائية متوقفة")
             }
             R.id.action_translation_edit -> editCurrentPageArabic()
+            R.id.action_studio_context -> showStudioContextSettings()
+            R.id.action_studio_export -> chooseStudioExport()
+            R.id.action_studio_offline -> showStudioOfflineChapter()
             R.id.action_translation_diagnostics -> showTranslationDiagnostics()
             R.id.action_translation_page -> showCurrentPageTranslation()
             R.id.action_translation_toggle -> {
@@ -1311,6 +1333,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             append("\nالاكتشاف التلقائي: ")
             append(if (translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)) "مفعّل" else "متوقف")
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
+            append("\nوضع الترجمة السياقية الاختياري: ").append(if (studioRemote.isEnabled()) "مفعّل" else "متوقف (محلي)")
+            append("\nالصفحات التي استلمت مراجعة سياقية: ").append(state?.translated?.values?.count { it.contextReviewed } ?: 0)
             append("\nالنماذج: يُطلب تنزيلها على الجهاز عند أول ترجمة")
             append("\nالكاش: النصوص والإحداثيات فقط؛ الصور الأصلية لا تُعدّل")
         }
@@ -1322,6 +1346,13 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     }
 
     private val translationEdits by lazy { ReaderTranslationEdits(applicationContext) }
+    private val studioBubbles by lazy { StudioBubbleStore(applicationContext) }
+
+    private fun studioPageKey(page: ReaderPage): String? {
+        val manga = viewModel.manga ?: return null
+        if (manga.url.isBlank() || page.chapter.chapter.url.isBlank()) return null
+        return StudioBubbleStore.pageKey(manga.source, manga.url, page.chapter.chapter.url, page.index)
+    }
 
     private fun translationCorrectionKey(page: ReaderPage, block: TranslatedTextBlock): String? {
         val bubble = normalizedBubbleRect(block.left, block.top, block.right, block.bottom) ?: return null
@@ -1348,14 +1379,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
 
     private fun displayTranslationBlocks(page: ReaderPage?, blocks: List<TranslatedTextBlock>): List<TranslatedTextBlock> {
         val manga = viewModel.manga ?: return blocks
-        if (BuildConfig.FLAVOR != "dev" || page == null || blocks.isEmpty() || plusPrivateMode()) return blocks
+        if (BuildConfig.FLAVOR != "dev" || page == null || plusPrivateMode()) return blocks
         val glossary = translationEdits.prepare(manga.source)
         val hasCorrections = translationEdits.hasCorrections()
-        return blocks.map { block ->
-            val override = if (hasCorrections) translationCorrectionKey(page, block)?.let(translationEdits::correction) else null
+        val detected = blocks.map { block ->
+            val key = translationCorrectionKey(page, block)
+            val override = if (hasCorrections) key?.let(translationEdits::correction) else null
             val rendered = override ?: glossary.apply(block.original, block.arabic)
-            if (rendered == block.arabic) block else block.copy(arabic = rendered)
+            val corrected = if (rendered == block.arabic) block else block.copy(arabic = rendered)
+            key?.let(studioBubbles::geometry)?.toBlock(corrected) ?: corrected
         }
+        return detected + studioPageKey(page)?.let(studioBubbles::manual).orEmpty().map { it.block() }
     }
 
     private fun showReaderGlossary() {
@@ -1424,7 +1458,236 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         if (entry != null) dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener { save(null) }
     }
 
+    private fun showStudioOfflineChapter() {
+        if (plusPrivateMode()) { toast(getString(R.string.vnext_translation_private)); return }
+        val manga = viewModel.manga ?: return
+        val chapter = viewModel.getCurrentChapter()?.chapter ?: return
+        val mangaId = manga.id ?: return
+        val chapterId = chapter.id ?: return
+        scope.launch {
+            val work = withContext(Dispatchers.IO) {
+                runCatching { WorkManager.getInstance(applicationContext)
+                    .getWorkInfosForUniqueWork(StudioOfflineChapterJob.workName(mangaId, chapterId))
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()?.lastOrNull()
+            }
+            val progress = work?.progress
+            val state = work?.state
+            val message = work?.outputData?.getString(StudioOfflineChapterJob.MESSAGE)
+                ?: progress?.getString(StudioOfflineChapterJob.MESSAGE) ?: getString(R.string.studio_offline_help)
+            if (state != null && !state.isFinished) {
+                androidx.appcompat.app.AlertDialog.Builder(this@ReaderActivity)
+                    .setTitle(R.string.studio_offline_title)
+                    .setMessage("$state\n$message")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .setNegativeButton(R.string.studio_offline_cancel) { _, _ -> StudioOfflineChapterJob.cancel(applicationContext, mangaId, chapterId) }
+                    .show()
+                return@launch
+            }
+            val languages = SourceTextLanguage.entries
+            androidx.appcompat.app.AlertDialog.Builder(this@ReaderActivity)
+                .setTitle(R.string.studio_offline_title)
+                .setMessage(message + "\n\n" + getString(R.string.studio_offline_help))
+                .setPositiveButton(R.string.studio_offline_start) { _, _ ->
+                    androidx.appcompat.app.AlertDialog.Builder(this@ReaderActivity)
+                        .setTitle(R.string.v6_translate_chapter)
+                        .setItems(languages.map { it.arabicName }.toTypedArray()) { _, position ->
+                            val policy = selectedModelDownload()
+                            scope.launch {
+                                val manager = Injekt.get<DownloadManager>()
+                                withContext(Dispatchers.IO) {
+                                    if (!manager.isChapterDownloaded(chapter, manga, skipCache = true) && manager.getChapterDownloadOrNull(chapter) == null) {
+                                        manager.downloadChapters(manga, listOf(chapter))
+                                    }
+                                    StudioOfflineChapterJob.enqueue(applicationContext, mangaId, chapterId, languages[position], policy)
+                                }
+                                toast(getString(R.string.studio_offline_queued))
+                            }
+                        }.setNegativeButton(android.R.string.cancel, null).show()
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+    }
+
+    private var studioExportPages: List<StudioExportPage>? = null
+    private var studioExportJob: Job? = null
+    private val studioExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip")) { uri ->
+        val pages = studioExportPages
+        studioExportPages = null
+        if (uri == null || pages == null || plusPrivateMode()) return@registerForActivityResult
+        studioExportJob = scope.launch {
+            toast(getString(R.string.studio_export_running))
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val staged = java.io.File.createTempFile("studio-export-", ".cbz", cacheDir)
+                    try {
+                        val result = exportStudioCbz(pages, staged)
+                        val destination = contentResolver.openOutputStream(uri, "w") ?: error("Unable to open export destination")
+                        destination.use { target -> staged.inputStream().use { src -> src.copyTo(target) } }
+                        result
+                    } finally { staged.delete() }
+                }
+                toast(getString(R.string.studio_export_done, result.replaced, result.unplaced))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(getString(R.string.studio_export_failed, e.localizedMessage.orEmpty()))
+            }
+        }
+    }
+
+    private fun chooseStudioExport() {
+        if (plusPrivateMode()) { toast(getString(R.string.vnext_translation_private)); return }
+        if (studioExportJob?.isActive == true) { toast(getString(R.string.studio_export_running)); return }
+        val chapter = viewModel.getCurrentChapter() ?: return
+        val pages = chapter.pages.orEmpty()
+        if (pages.isEmpty() || pages.any { it.stream == null || it.status != Page.State.READY }) {
+            toast(getString(R.string.studio_export_pages_required)); return
+        }
+        val progress = chapterTranslator.progress.value
+        val snapshot = pages.map { page ->
+            StudioExportPage(requireNotNull(page.stream), displayTranslationBlocks(page, progress.pageFor(chapter.chapter.id, page.index)?.blocks.orEmpty()))
+        }
+        if (snapshot.none { it.blocks.isNotEmpty() }) { toast(getString(R.string.studio_export_pages_required)); return }
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle(R.string.studio_export_title)
+            .setMessage(R.string.studio_export_disclosure)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                studioExportPages = snapshot
+                studioExportLauncher.launch("chapter-${chapter.chapter.id ?: 0}-arabic-studio.cbz")
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun showStudioContextSettings() {
+        if (plusPrivateMode()) { toast(getString(R.string.vnext_translation_private)); return }
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16.dpToPx, 8.dpToPx, 16.dpToPx, 8.dpToPx)
+        }
+        fields.addView(TextView(this).apply { setText(R.string.studio_context_disclosure) })
+        fun field(label: Int, value: String, type: Int) = android.widget.EditText(this).apply {
+            setHint(label); setText(value); inputType = type; setSingleLine(true); fields.addView(this)
+        }
+        val address = field(R.string.studio_endpoint, studioRemote.endpoint, android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI)
+        val model = field(R.string.studio_model, studioRemote.model, android.text.InputType.TYPE_CLASS_TEXT)
+        val key = field(R.string.studio_api_key, "", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val consent = android.widget.CheckBox(this).apply { setText(R.string.studio_context_consent); fields.addView(this) }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.studio_context_title)
+            .setView(android.widget.ScrollView(this).apply { addView(fields) })
+            .setPositiveButton(R.string.studio_enable_context, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.studio_disable_context, null).show()
+        val positive = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        positive.isEnabled = false
+        consent.setOnCheckedChangeListener { _, checked -> positive.isEnabled = checked }
+        positive.setOnClickListener {
+            positive.isEnabled = false
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { studioRemote.save(address.text.toString(), model.text.toString(), key.text.toString()) }
+                if (ok) { toast(getString(R.string.studio_context_enabled)); dialog.dismiss() }
+                else { address.error = getString(R.string.vnext_translation_save_failed); positive.isEnabled = consent.isChecked }
+            }
+        }
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+            scope.launch {
+                if (withContext(Dispatchers.IO) { studioRemote.disable() }) dialog.dismiss()
+                else toast(getString(R.string.vnext_translation_save_failed))
+            }
+        }
+    }
+
+    private fun showStudioBubblePicker() {
+        val page = translatedPage ?: return
+        if (plusPrivateMode()) { toast(getString(R.string.vnext_translation_private)); return }
+        val chapter = viewModel.getCurrentChapter() ?: return
+        if (chapter !== page.chapter) return
+        val pageKey = studioPageKey(page) ?: return
+        val raw = chapterTranslator.progress.value.pageFor(chapter.chapter.id, page.index)?.blocks.orEmpty()
+        val displayed = displayTranslationBlocks(page, raw)
+        val manual = studioBubbles.manual(pageKey)
+        val order = orderedDialogueIndices(raw, readerDialogueDirection())
+        val rows = order.mapIndexed { i, index -> "${i + 1}. ${displayed[index].arabic.take(70)}" } +
+            manual.map { "+ ${it.arabic.take(70)}" } + getString(R.string.studio_add_manual)
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.studio_editor)
+            .setItems(rows.toTypedArray()) { _, choice ->
+                when {
+                    choice < order.size -> {
+                        val index = order[choice]
+                        openStudioBubble(page, raw[index], displayed[index], null)
+                    }
+                    choice < order.size + manual.size -> {
+                        val entry = manual[choice - order.size]
+                        openStudioBubble(page, null, entry.block(), entry)
+                    }
+                    else -> openStudioBubble(page, null, null, null)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun openStudioBubble(
+        page: ReaderPage, raw: TranslatedTextBlock?, shown: TranslatedTextBlock?, manual: StudioManualBubble?,
+    ) {
+        val pageKey = studioPageKey(page) ?: return
+        val correctionKey = raw?.let { translationCorrectionKey(page, it) }
+        if (raw != null && correctionKey == null) { toast(getString(R.string.vnext_translation_save_failed)); return }
+        val stream = page.stream ?: run { toast(getString(R.string.studio_page_not_ready)); return }
+        val bounds = shown?.let { normalizedBubbleRect(it.left, it.top, it.right, it.bottom) }
+            ?: NormalizedBubbleRect(.25f, .35f, .75f, .65f)
+        val ink = shown?.inkMask
+        val draft = manual?.draft ?: correctionKey?.let(studioBubbles::geometry) ?: StudioBubbleDraft(
+            bounds, ink?.spans.orEmpty().take(192), ink?.color ?: Color.WHITE,
+            shown?.studioTextColor, shown?.studioFontScale ?: 1f,
+        )
+        scope.launch {
+            val preview = try {
+                withContext(Dispatchers.IO) { decodeStudioPreview(stream) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast(getString(R.string.studio_page_not_ready))
+                return@launch
+            }
+            if (isFinishing || isDestroyed || translatedPage !== page) {
+                preview.recycle()
+                return@launch
+            }
+            StudioBubbleEditorDialog(
+                this@ReaderActivity, preview, shown?.original.orEmpty(), shown?.arabic.orEmpty(), draft,
+                raw != null || manual != null,
+                onRetranslate = { text, done ->
+                    scope.launch {
+                        val result = try {
+                            withContext(Dispatchers.IO) { translateStudioCorrectedText(text, selectedOcrLanguage(), selectedModelDownload(), studioRemote) }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) { null }
+                        done(result)
+                    }
+                },
+            ) { original, arabic, geometry, done ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        if (correctionKey != null) {
+                            val prior = translationEdits.correction(correctionKey)
+                            if (!translationEdits.changeCorrection(correctionKey, arabic)) false
+                            else if (studioBubbles.saveGeometry(correctionKey, geometry.takeIf { arabic != null })) true
+                            else { translationEdits.changeCorrection(correctionKey, prior); false }
+                        } else studioBubbles.saveManual(pageKey, manual?.id, original, arabic, geometry)
+                    }
+                    if (ok) {
+                        translationShown = true
+                        refreshTranslationOverlays()
+                        refreshReaderTranslateButton()
+                    }
+                    done(ok)
+                }
+            }.show()
+        }
+    }
+
     private fun editCurrentPageArabic() {
+        if (BuildConfig.FLAVOR == "dev") { showStudioBubblePicker(); return }
         val page = translatedPage ?: return
         val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return
         val state = chapterTranslator.progress.value
@@ -1584,25 +1847,24 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
     private fun renderTranslationOnImage(image: ReaderPageImageView) {
         val progress = chapterTranslator.progress.value
         val chapterId = image.translationChapterId
-        if (chapterId == null || progress.chapterId != chapterId ||
-            chapterId != translatedPage?.chapter?.chapter?.id
+        if (chapterId == null || chapterId != translatedPage?.chapter?.chapter?.id
         ) {
             image.showTranslation(null, false, .83f, 1f)
             return
         }
         val chapterPages = translatedPage?.chapter?.pages
         val first = progress.pageFor(chapterId, image.translationPageIndex)
-        val firstBlocks = if (first?.error == null) displayTranslationBlocks(
-            chapterPages?.getOrNull(image.translationPageIndex), first?.blocks.orEmpty(),
-        ) else emptyList()
+        val firstBlocks = displayTranslationBlocks(
+            chapterPages?.getOrNull(image.translationPageIndex), first?.takeIf { it.error == null }?.blocks.orEmpty(),
+        )
         val spread = image.translationSpreadGeometry
         val blocks = when {
             spread != null -> {
                 val second = progress.pageFor(chapterId, image.translationExtraPageIndex)
                 buildList {
                     firstBlocks.forEach { add(spread.primary.project(it)) }
-                    if (second?.error == null) displayTranslationBlocks(
-                        chapterPages?.getOrNull(image.translationExtraPageIndex), second?.blocks.orEmpty(),
+                    displayTranslationBlocks(
+                        chapterPages?.getOrNull(image.translationExtraPageIndex), second?.takeIf { it.error == null }?.blocks.orEmpty(),
                     ).forEach { add(spread.secondary.project(it)) }
                 }
             }
@@ -1952,7 +2214,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val result = chapterTranslator.progress.value.pageFor(pageKey.first, pageKey.second)
         val rawBlocks = result?.blocks.orEmpty()
         val displayed = displayTranslationBlocks(page, rawBlocks)
-        val lines = orderedDialogueIndices(rawBlocks, readerDialogueDirection()).map { displayed[it] }
+        val lines = orderedDialogueIndices(displayed, readerDialogueDirection()).map { displayed[it] }
             .filter { it.original.isNotBlank() || it.arabic.isNotBlank() }
         if (lines.isEmpty()) {
             translationPanel?.isVisible = false
@@ -2065,12 +2327,11 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         }
         val page = translatedPage
         val result = page?.let { chapterTranslator.progress.value.pageFor(it.chapter.chapter.id, it.index) }
-        val content = result?.let {
-            val display = displayTranslationBlocks(page, it.blocks)
-            val order = if (BuildConfig.FLAVOR == "dev") orderedDialogueIndices(it.blocks, readerDialogueDirection()) else it.blocks.indices.toList()
+        val content = if (page != null) {
+            val display = displayTranslationBlocks(page, result?.blocks.orEmpty())
+            val order = if (BuildConfig.FLAVOR == "dev") orderedDialogueIndices(display, readerDialogueDirection()) else display.indices.toList()
             order.joinToString("\n") { index -> display[index].arabic }.ifBlank { "لم يُعثر على نص في هذه الصفحة" }
-        }
-            ?: getString(R.string.v6_translation_off)
+        } else getString(R.string.v6_translation_off)
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(R.string.v6_translation_page)
             .setMessage("$content\n\n${getString(R.string.v6_translation_attribution)}")

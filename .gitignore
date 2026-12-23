@@ -8,3 +8,6 @@
 *.iml
 */build
 .kotlin
+
+# Generated verified BubblePop model asset (scripts/fetch_studio_balloon_model.py)
+/app/src/main/assets/studio-balloon/model_fp32.onnx

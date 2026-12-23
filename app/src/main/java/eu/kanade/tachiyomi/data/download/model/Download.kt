@@ -15,6 +15,31 @@ class Download(
     val chapter: Chapter,
 ) {
     var pages: List<Page>? = null
+    private val _pageFailures = MutableStateFlow<Map<Int, String>>(emptyMap())
+    val pageFailures = _pageFailures.asStateFlow()
+
+    @Synchronized
+    fun setPageFailure(page: Int, reason: String?) {
+        _pageFailures.value = if (reason == null) _pageFailures.value - page else _pageFailures.value + (page to reason)
+    }
+
+    @Synchronized
+    fun resetPageMetrics() {
+        _pageFailures.value = emptyMap()
+        _transferStats.value = _transferStats.value.copy(savedBytes = 0, knownChapterBytes = null, estimatedRemainingSeconds = null)
+    }
+
+    @Synchronized
+    fun recordSavedPage(bytes: Long) {
+        val prior = _transferStats.value
+        val saved = prior.savedBytes + bytes.coerceAtLeast(0L)
+        val complete = downloadedImages
+        val total = pages?.size ?: 0
+        val estimate = if (complete >= 2 && complete < total && prior.speedBytesPerSecond > 0) {
+            ((saved.toDouble() / complete * (total - complete)) / prior.speedBytesPerSecond).toLong()
+        } else null
+        _transferStats.value = prior.copy(savedBytes = saved, estimatedRemainingSeconds = estimate)
+    }
 
     /** Network bytes actually received for this transfer session, never an estimated chapter size. */
     @Transient private val _transferStats = MutableStateFlow(DownloadTransferStats())

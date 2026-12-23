@@ -121,8 +121,8 @@ class ReaderBubbleOverlayView(
         val usableWidth = (box.width() - padding * 2).toInt()
         val usableHeight = (box.height() - padding * 2).toInt()
         if (usableWidth < 12 || usableHeight < 12) return false
-        textPaint.color = Color.rgb(15, 24, 35)
-        val text = fitText(block.arabic, usableWidth, usableHeight, false) ?: return false
+        textPaint.color = block.studioTextColor ?: studioContrast(ink.color)
+        val text = fitText(block.arabic, usableWidth, usableHeight, false, block.studioFontScale ?: 1f) ?: return false
         val scaleX = box.width() / (block.right - block.left)
         val scaleY = box.height() / (block.bottom - block.top)
         if (!scaleX.isFinite() || !scaleY.isFinite()) return false
@@ -212,11 +212,11 @@ class ReaderBubbleOverlayView(
         text.draw(canvas)
     }
 
-    private fun fitText(text: String, width: Int, height: Int, source: Boolean): StaticLayout? {
+    private fun fitText(text: String, width: Int, height: Int, source: Boolean, localScale: Float = 1f): StaticLayout? {
         if (width < 1 || height < 1 || text.isEmpty()) return null
         textPaint.typeface = if (source) android.graphics.Typeface.DEFAULT else arabicTypeface
         val smallest = 10f * scaledDensity
-        var size = (if (source) 14f else 21f) * scaledDensity * fontScale
+        var size = (if (source) 14f else 21f) * scaledDensity * fontScale * localScale.coerceIn(.6f, 1.8f)
         size = size.coerceAtLeast(smallest)
         while (true) {
             textPaint.textSize = size

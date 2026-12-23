@@ -68,7 +68,15 @@ class DownloadJob(
                 networkCheck = checkConnectivity()
                 active = !isStopped && networkCheck && downloadManager.isRunning
             }
-            Result.success()
+            // Network interruptions should not require tapping retry repeatedly. WorkManager
+            // keeps the existing queue and retries with backoff, but never retries forever or
+            // resumes manually paused chapters. Explicit pause cancels this unique work.
+            val hasPending = downloadManager.queue.any {
+                it.chapter.id?.let(downloadManager::isChapterPaused) != true
+            }
+            if (!networkCheck && !isStopped && hasPending && runAttemptCount < 5) {
+                Result.retry()
+            } else Result.success()
         } catch (_: CancellationException) {
             Result.success()
         } finally {

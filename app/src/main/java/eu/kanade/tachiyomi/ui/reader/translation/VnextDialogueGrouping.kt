@@ -79,3 +79,54 @@ private fun canContinueDialogue(a: OcrDialogueFragment, b: OcrDialogueFragment):
     val overlap = minOf(upper.right, lower.right) - maxOf(upper.left, lower.left)
     return overlap > 0f && overlap >= minOf(upper.right - upper.left, lower.right - lower.left) * 0.55f
 }
+
+/** CJK OCR may split one balloon into two columns or two rows. Merge only an unambiguous pair
+ * confirmed by the contour detector; independent neighboring balloons stay independent.
+ */
+internal fun groupStudioAsianDialogue(
+    fragments: List<OcrDialogueFragment>,
+    owned: Set<Int>,
+    confirm: (List<Int>, NormalizedBubbleRect) -> NormalizedBubbleRect?,
+): List<OcrDialogueGroup> {
+    val singles = owned.sorted().map { i -> OcrDialogueGroup(listOf(i), fragments[i].text, fragments[i].glyph) }
+    if (singles.size !in 2..24) return singles
+    data class Pairing(val first: Int, val second: Int, val vertical: Boolean, val extent: NormalizedBubbleRect)
+    val pairs = mutableListOf<Pairing>()
+    val ids = owned.sorted()
+    for ((k, i) in ids.withIndex()) for (j in ids.drop(k + 1)) {
+        val a = fragments[i].glyph
+        val b = fragments[j].glyph
+        if (fragments[i].text.length + fragments[j].text.length > 500) continue
+        val aw = a.right - a.left; val bw = b.right - b.left
+        val ah = a.bottom - a.top; val bh = b.bottom - b.top
+        if (minOf(aw, bw, ah, bh) <= 0f) continue
+        val xOverlap = minOf(a.right, b.right) - maxOf(a.left, b.left)
+        val yOverlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+        val xGap = maxOf(a.left, b.left) - minOf(a.right, b.right)
+        val yGap = maxOf(a.top, b.top) - minOf(a.bottom, b.bottom)
+        val columns = ah > aw * 1.2f && bh > bw * 1.2f && xGap >= 0f &&
+            xGap <= minOf(aw, bw) * .8f && yOverlap >= minOf(ah, bh) * .6f
+        val rows = yGap >= 0f && yGap <= minOf(ah, bh) * .7f && xOverlap >= minOf(aw, bw) * .6f
+        if (!columns && !rows) continue
+        pairs += Pairing(i, j, columns, NormalizedBubbleRect(minOf(a.left, b.left), minOf(a.top, b.top),
+            maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)))
+    }
+    val seen = mutableSetOf<Int>()
+    return buildList {
+        for (single in singles) {
+            val i = single.indices.single()
+            if (i in seen) continue
+            val pair = pairs.filter { it.first == i || it.second == i }.singleOrNull()
+            val j = pair?.let { if (it.first == i) it.second else it.first }
+            if (pair == null || j == null || j in seen || pairs.count { it.first == j || it.second == j } != 1) {
+                add(single); continue
+            }
+            val order = if (pair.vertical) listOf(i, j).sortedByDescending { fragments[it].glyph.left }
+                        else listOf(i, j).sortedBy { fragments[it].glyph.top }
+            val contour = confirm(order, pair.extent)
+            if (contour == null) { add(single); continue }
+            seen.addAll(order)
+            add(OcrDialogueGroup(order, order.joinToString("") { fragments[it].text.trim() }, pair.extent, contour))
+        }
+    }
+}

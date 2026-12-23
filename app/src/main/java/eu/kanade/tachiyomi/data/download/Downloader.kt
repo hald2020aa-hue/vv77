@@ -5,6 +5,7 @@
 package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Xml
@@ -38,6 +39,7 @@ import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.StringWriter
 import java.util.zip.ZipOutputStream
+import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -576,29 +578,26 @@ class Downloader(
             // Delete all temporary (unfinished) files
             tmpDir
                 .listFiles()
-                ?.filter { it.name?.endsWith(".tmp") == true }
+                ?.filter { it.name?.matches(Regex("[0-9]{3,}\\.tmp")) == true }
                 ?.forEach { it.delete() }
 
             download.status = Download.State.DOWNLOADING
 
-            // Get all the URLs to the source images, fetch pages if necessary
-            pageList.filter { it.imageUrl.isNullOrEmpty() }.forEach { page ->
-                currentCoroutineContext().ensureActive()
-                page.status = Page.State.LOAD_PAGE
-                try {
-                    page.imageUrl = download.source.getImageUrl(page)
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    page.status = Page.State.ERROR
-                }
-            }
+            download.resetPageMetrics()
+            val receipt = ChapterPageResume(context, tmpDir.uri.toString(),
+                "${download.source.id}:${download.manga.id}:${download.chapter.id}:${download.chapter.url}")
+            val uniqueUrls = pageList.groupingBy { it.url }.eachCount()
+            val metered = runCatching {
+                (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+            }.getOrDefault(true)
+            val adaptiveConcurrency = adaptivePageConcurrency(preferences.numberOfConcurrentPageDownloads().get(), metered)
 
             // Start downloading images, consider we can have downloaded images already
             pageList
                 .asFlow()
-                .flatMapMerge(concurrency = preferences.numberOfConcurrentPageDownloads().get().coerceIn(1, 15)) { page ->
+                .flatMapMerge(concurrency = adaptiveConcurrency) { page ->
                     flow {
-                        withIOContext { getOrDownloadImage(page, download, tmpDir) }
+                        withIOContext { getOrDownloadImage(page, download, tmpDir, receipt, uniqueUrls[page.url] == 1) }
                         emit(page)
                     }.flowOn(Dispatchers.IO)
                 }.collect {
@@ -616,6 +615,7 @@ class Downloader(
             }
             // Do after download completes
             ensureSuccessfulDownload(download, mangaDir, tmpDir, chapterDirname)
+            receipt.finish()
             download.stopTransferRate()
         } catch (error: Throwable) {
             download.stopTransferRate()
@@ -639,56 +639,93 @@ class Downloader(
         page: Page,
         download: Download,
         tmpDir: UniFile,
+        receipt: ChapterPageResume,
+        uniquePageUrl: Boolean,
     ) {
-        // Capture the URL once; page state may be updated by the loader.
-        val imageUrl = page.imageUrl?.takeIf { it.isNotBlank() } ?: return
-
         val digitCount = (download.pages?.size ?: 0).toString().length.coerceAtLeast(3)
-        val filename = String.format("%0${digitCount}d", page.number)
-        val tmpFile = tmpDir.findFile("$filename.tmp")
-
-        // Delete temp file if it exists
-        tmpFile?.delete()
-
-        // Try to find the image file
-        val imageFile = tmpDir.listFiles()?.find { file ->
-            val name = file.name ?: return@find false
-            file.isFile && ChapterDownloadIntegrity.pageNumber(name) == page.number &&
-                (name.startsWith("$filename.") || name.startsWith("${filename}__"))
-        }
-
+        val filename = String.format(Locale.US, "%0${digitCount}d", page.number)
         val chapName = download.chapter.preferredChapterName(context, download.manga, preferences)
-        try {
-            // If the image is already downloaded, do nothing. Otherwise download from network
-            val readyFile = imageFile?.takeIf {
-                it.length() > 0 && ImageUtil.findImageType { it.openInputStream() } != null
-            }
-            if (imageFile != null && readyFile == null && !imageFile.delete()) {
-                throw IOException("Could not remove the invalid temporary page")
-            }
-            val fromReaderCache = if (readyFile == null && chapterCache.isImageInCache(imageUrl)) {
-                moveImageFromCache(chapterCache.getImageFile(imageUrl), tmpDir, filename)
-            } else null
-            val file = readyFile ?: fromReaderCache ?: downloadImage(page, download, tmpDir, filename)
-
-            // When the page is ready, set page path, progress (just in case) and status.
-            val success = splitTallImageIfNeeded(page, file)
-            if (!success) {
-                notifier.onError(
-                    context.getString(R.string.download_notifier_split_failed),
-                    chapName,
-                    download.manga.title,
-                )
-            }
-            page.uri = file.uri
+        fun pageFiles(): List<UniFile> = tmpDir.listFiles().orEmpty().filter {
+            it.isFile && resumePageNumber(it.name.orEmpty()) == page.number
+        }
+        fun validatedHashes(files: List<UniFile>): Map<String, String> = files.associate { file ->
+            require(file.length() > 0 && ImageUtil.findImageType { file.openInputStream() } != null)
+            file.name.orEmpty() to digestPage(file.openInputStream())
+        }
+        fun ready(files: List<UniFile>) {
+            val primary = files.firstOrNull { ChapterDownloadIntegrity.pageNumber(it.name.orEmpty()) == page.number }
+                ?: throw IOException("Page has no primary image")
+            page.uri = primary.uri
             page.progress = 100
             page.status = Page.State.READY
+            download.setPageFailure(page.number, null)
+            download.recordSavedPage(files.sumOf { it.length().coerceAtLeast(0L) })
+        }
+
+        try {
+            val temporaryFiles = pageFiles()
+            // An independently persisted receipt proves both page identity and actual bytes.
+            // Do not even resolve an expiring image URL for already verified pages.
+            val initialIdentity = pageResumeIdentity(page.url, uniquePageUrl, page.imageUrl)
+            val hashes = runCatching { validatedHashes(temporaryFiles) }.getOrDefault(emptyMap())
+            if (initialIdentity != null && receipt.matches(page.number, initialIdentity, hashes)) {
+                ready(temporaryFiles)
+                return
+            }
+
+            if (page.imageUrl.isNullOrBlank()) {
+                page.status = Page.State.LOAD_PAGE
+                page.imageUrl = download.source.getImageUrl(page)
+            }
+            val imageUrl = page.imageUrl?.takeIf { it.isNotBlank() } ?: throw IOException("Page address not found")
+            var identity = pageResumeIdentity(page.url, uniquePageUrl, imageUrl) ?: throw IOException("Page identity unavailable")
+            if (receipt.matches(page.number, identity, hashes)) {
+                ready(temporaryFiles)
+                return
+            }
+
+            // Remove only downloader-owned incomplete files in this temporary directory for
+            // this page. A legacy partial without an identity receipt cannot be trusted.
+            tmpDir.findFile("$filename.tmp")?.let { if (!it.delete()) throw IOException("Unfinished page is locked") }
+            temporaryFiles.forEach { if (!it.delete()) throw IOException("Unverified temporary page is locked") }
+            val fromReaderCache = if (chapterCache.isImageInCache(imageUrl)) {
+                moveImageFromCache(chapterCache.getImageFile(imageUrl), tmpDir, filename)
+            } else null
+            val file = fromReaderCache ?: try {
+                downloadImage(page, download, tmpDir, filename)
+            } catch (expired: HttpException) {
+                // Refresh an expired/missing image once. Authentication/authorization failures
+                // and throttling are not bypassed or automatically retried.
+                if (expired.code != 404 && expired.code != 410) throw expired
+                val refreshed = download.source.getPageList(download.chapter)
+                val fresh = refreshed.getOrNull(page.index) ?: throw expired
+                if (refreshed.size != download.pages?.size || fresh.url != page.url) throw expired
+                val freshUrl = fresh.imageUrl?.takeIf { it.isNotBlank() } ?: download.source.getImageUrl(fresh)
+                if (freshUrl.isBlank() || freshUrl == imageUrl) throw expired
+                page.imageUrl = freshUrl
+                identity = pageResumeIdentity(page.url, uniquePageUrl, freshUrl) ?: throw expired
+                downloadImage(page, download, tmpDir, filename)
+            }
+            if (!splitTallImageIfNeeded(page, file)) {
+                notifier.onError(context.getString(R.string.download_notifier_split_failed), chapName, download.manga.title)
+            }
+            val saved = pageFiles()
+            val savedHashes = validatedHashes(saved)
+            if (savedHashes.isEmpty()) throw IOException("Page not saved")
+            receipt.remember(page.number, identity, savedHashes)
+            ready(saved)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
-            // Mark this page as error and allow to download the remaining
             page.progress = 0
             page.status = Page.State.ERROR
-            notifier.onError(e.message, chapName, download.manga.title)
+            val reason = when (e) {
+                is HttpException -> "HTTP ${e.code}"
+                is SecurityException -> "STORAGE_PERMISSION"
+                is IOException -> "TRANSFER_OR_STORAGE"
+                else -> "SOURCE_PAGE"
+            }
+            download.setPageFailure(page.number, reason)
+            notifier.onError("Page ${page.number}: $reason", chapName, download.manga.title)
         }
     }
 
