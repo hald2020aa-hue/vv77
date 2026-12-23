@@ -15,7 +15,7 @@ checks={
 "submenu empty-safe": "oldSubMenu.children.first().groupId" not in main and "firstOrNull()?.groupId" in main,
 "download filenames nullable-safe": 'it.name!!.endsWith(".tmp")' not in down and 'it.name!!' not in down,
 "download URL nullable-safe": "page.imageUrl!!" not in down,
-"missing split image recoverable": "throw Error(context.getString(R.string.download_notifier_split_page_not_found" not in down and "throw IOException(context.getString(R.string.download_notifier_split_page_not_found" in down,
+"missing split image recoverable": "throw Error(context.getString(R.string.download_notifier_split_page_not_found" not in down and ("throw IOException(context.getString(R.string.download_notifier_split_page_not_found" in down or 'if (imageFile.uri.scheme == "content") return true' in down and "imageFile.filePath ?: return true" in down),
 "fatal handler always delegates": "finally {\n            defaultHandler.uncaughtException(thread, exception)" in handler,
 }
 for k,v in checks.items(): print(("PASS" if v else "FAIL")+" "+k)

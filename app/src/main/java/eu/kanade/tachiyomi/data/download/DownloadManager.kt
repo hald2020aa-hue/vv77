@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.data.preference.PreferencesHelper
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceManager
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.util.system.ImageUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -158,6 +159,15 @@ class DownloadManager(
 
     fun isChapterPaused(id: Long): Boolean = downloader.isChapterPaused(id)
 
+    // Finish/cancel in-flight workers before switching roots. Existing content stays in
+    // its original folder; queued chapters can then continue in the new location.
+    internal suspend fun changeDownloadDirectory(uri: String) {
+        if (preferences.downloadsDirectory().get() == uri) return
+        downloader.withStorageDeletion {
+            preferences.downloadsDirectory().set(uri)
+        }
+    }
+
     fun isPaused() = !downloader.isRunning
 
     fun hasQueue() = downloader.queue.isNotEmpty()
@@ -209,7 +219,9 @@ class DownloadManager(
             chapterDir
                 ?.listFiles()
                 .orEmpty()
-                .filter { "image" in it.type.orEmpty() }
+                .filter { file ->
+                    file.isFile && ImageUtil.isImage(file.name.orEmpty()) { file.openInputStream() }
+                }
 
         if (files.isEmpty()) {
             throw Exception(context.getString(R.string.no_pages_found))

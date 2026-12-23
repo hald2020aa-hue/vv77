@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.setting
 
 import android.app.Activity
+import android.widget.Toast
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.ContextCompat
@@ -13,6 +14,9 @@ import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.ui.download.center.DownloadCenterActivity
 import eu.kanade.tachiyomi.data.database.DatabaseHelper
 import eu.kanade.tachiyomi.data.database.models.Category
+import eu.kanade.tachiyomi.data.download.DownloadManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import eu.kanade.tachiyomi.data.preference.PreferencesHelper
 import eu.kanade.tachiyomi.data.preference.asImmediateFlowIn
 import eu.kanade.tachiyomi.util.system.withOriginalWidth
@@ -44,7 +48,7 @@ class SettingsDownloadController : SettingsController() {
 
                 preferences.downloadsDirectory().asImmediateFlowIn(viewScope) { path ->
                     val dir = UniFile.fromUri(context, path.toUri())
-                    summary = dir.filePath ?: path
+                    summary = dir?.filePath ?: dir?.name ?: path
                 }
             }
             switchPreference {
@@ -181,29 +185,50 @@ class SettingsDownloadController : SettingsController() {
             DOWNLOAD_DIR ->
                 if (data != null && resultCode == Activity.RESULT_OK) {
                     val context = applicationContext ?: return
-                    val uri = data.data
-                    val flags =
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-
-                    if (uri != null) {
-                        @Suppress("NewApi")
+                    val uri = data.data ?: return
+                    val required = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    val flags = data.flags and required
+                    try {
+                        // Persist only the permissions granted by the document picker.
+                        require(flags == required)
                         context.contentResolver.takePersistableUriPermission(uri, flags)
+                        val folder = UniFile.fromUri(context, uri)
+                        require(folder != null && folder.isDirectory && folder.canRead() && folder.canWrite())
+                        // Keep the tree URI rather than converting it into a raw filesystem path.
+                        applyDirectory(uri.toString())
+                    } catch (_: Exception) {
+                        Toast.makeText(context, R.string.invalid_download_location, Toast.LENGTH_LONG).show()
                     }
-
-                    val file = UniFile.fromUri(context, uri)
-                    preferences.downloadsDirectory().set(file.uri.toString())
                 }
         }
     }
 
     fun predefinedDirectorySelected(selectedDir: String) {
         val path = Uri.fromFile(File(selectedDir))
-        preferences.downloadsDirectory().set(path.toString())
+        applyDirectory(path.toString())
+    }
+
+    private fun applyDirectory(uri: String) {
+        val context = applicationContext ?: return
+        viewScope.launch {
+            try {
+                Injekt.get<DownloadManager>().changeDownloadDirectory(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, R.string.invalid_download_location, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun customDirectorySelected() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), DOWNLOAD_DIR)
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+            ),
+            DOWNLOAD_DIR,
+        )
     }
 
     class DownloadDirectoriesDialog(

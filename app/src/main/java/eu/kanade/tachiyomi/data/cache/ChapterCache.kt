@@ -60,7 +60,7 @@ class ChapterCache(
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
 
     /** Cache class used for cache management.  */
-    private var diskCache = setupDiskCache(preferences.preloadSize().get())
+    private val diskCache = setupDiskCache(preferences.preloadSize().get())
 
     /**
      * Returns directory of cache.
@@ -86,12 +86,14 @@ class ChapterCache(
             .asFlow()
             .drop(1)
             .onEach {
-                // Save old cache for destruction later
-                val oldCache = diskCache
-                diskCache = setupDiskCache(it)
-                oldCache.close()
+                // Reopening the same journal while the old cache is live can corrupt active reads.
+                // Zero prefetch still needs a working cache for the currently visible page.
+                diskCache.setMaxSize(cacheBytes(it))
             }.launchIn(scope)
     }
+
+    private fun cacheBytes(cacheSize: Int): Long =
+        (PARAMETER_CACHE_SIZE * cacheSize.coerceIn(1, 20).toFloat().pow(0.6f)).roundToLong()
 
     private fun setupDiskCache(cacheSize: Int): DiskLruCache =
         DiskLruCache.open(
@@ -99,7 +101,7 @@ class ChapterCache(
             PARAMETER_APP_VERSION,
             PARAMETER_VALUE_COUNT,
             // 4 pages = 115MB, 6 = ~150MB, 10 = ~200MB, 20 = ~300MB
-            (PARAMETER_CACHE_SIZE * cacheSize.toFloat().pow(0.6f)).roundToLong(),
+            cacheBytes(cacheSize),
         )
 
     /**

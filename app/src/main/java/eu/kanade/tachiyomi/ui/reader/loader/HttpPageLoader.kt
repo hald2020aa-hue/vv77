@@ -19,6 +19,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.concurrent.PriorityBlockingQueue
+import java.io.IOException
+import eu.kanade.tachiyomi.util.system.ImageUtil
 import eu.kanade.tachiyomi.ui.reader.translation.pagesAhead
 import eu.kanade.tachiyomi.ui.reader.translation.outsideReadAheadWindow
 import java.util.concurrent.atomic.AtomicInteger
@@ -158,15 +160,18 @@ class HttpPageLoader(
      * otherwise fallbacks to network.
      */
     override suspend fun getPages(): List<ReaderPage> {
-        val pages =
-            try {
-                chapterCache.getPageListFromCache(chapter.chapter).takeIf { it.isNotEmpty() }
-            } catch (e: Throwable) {
-                if (e is CancellationException) {
-                    throw e
-                }
-                null
-            } ?: source.getPageList(chapter.chapter)
+        // Cached signed/CDN image URLs may expire. Only use the old list if all its images
+        // are actually available locally; otherwise resolve fresh chapter pages from the source.
+        val cached = try {
+            chapterCache.getPageListFromCache(chapter.chapter).takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            null
+        }
+        val completeCache = cached?.takeIf { list ->
+            list.all { page -> page.imageUrl?.let { chapterCache.isImageInCache(it) } == true }
+        }
+        val pages = completeCache ?: source.getPageList(chapter.chapter)
         return pages.mapIndexed { index, page ->
             // Don't trust sources and use our own indexing
             ReaderPage(index, page.url, page.imageUrl)
@@ -260,12 +265,23 @@ class HttpPageLoader(
             }
             val imageUrl = page.imageUrl!!
 
+            val existing = chapterCache.getImageFile(imageUrl)
+            if (chapterCache.isImageInCache(imageUrl) &&
+                ImageUtil.findImageType { existing.inputStream() } == null
+            ) {
+                chapterCache.removeFileFromCache(existing.name)
+            }
             if (!chapterCache.isImageInCache(imageUrl)) {
                 page.status = Page.State.DOWNLOAD_IMAGE
                 val imageResponse = source.getImage(page)
                 chapterCache.putImageToCache(imageUrl, imageResponse)
             }
 
+            val cachedImage = chapterCache.getImageFile(imageUrl)
+            if (!cachedImage.isFile || ImageUtil.findImageType { cachedImage.inputStream() } == null) {
+                chapterCache.removeFileFromCache(cachedImage.name)
+                throw IOException("Source did not return a supported image")
+            }
             page.stream = { chapterCache.getImageFile(imageUrl).inputStream() }
             page.status = Page.State.READY
         } catch (e: Throwable) {

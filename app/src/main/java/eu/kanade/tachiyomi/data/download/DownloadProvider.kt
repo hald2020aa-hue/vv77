@@ -11,12 +11,6 @@ import eu.kanade.tachiyomi.data.preference.PreferencesHelper
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceManager
 import eu.kanade.tachiyomi.util.storage.DiskUtil
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 import uy.kohesive.injekt.injectLazy
 
 /**
@@ -33,27 +27,10 @@ class DownloadProvider(
      */
     private val preferences: PreferencesHelper by injectLazy()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /**
-     * The root directory for downloads.
-     */
-    private var downloadsDir =
-        preferences.downloadsDirectory().get().let {
-            val dir = UniFile.fromUri(context, it.toUri())
-            DiskUtil.createNoMediaFile(dir, context)
-            dir
-        }
-
-    init {
-        preferences
-            .downloadsDirectory()
-            .asFlow()
-            .drop(1)
-            .onEach {
-                downloadsDir = UniFile.fromUri(context, it.toUri())
-            }.launchIn(scope)
-    }
+    // Resolve the preference on each operation. A folder change must be visible immediately,
+    // not after an asynchronous preference collector has been scheduled.
+    private fun downloadsDir(): UniFile? =
+        UniFile.fromUri(context, preferences.downloadsDirectory().get().toUri())
 
     /**
      * Returns the download directory for a manga. For internal use only.
@@ -65,13 +42,16 @@ class DownloadProvider(
         manga: Manga,
         source: Source,
     ): UniFile {
-        try {
-            return downloadsDir
-                .createDirectory(getSourceDirName(source))
-                .createDirectory(getMangaDirName(manga))
-        } catch (e: NullPointerException) {
-            throw Exception(context.getString(R.string.invalid_download_location))
+        val root = downloadsDir() ?: throw java.io.IOException(context.getString(R.string.invalid_download_location))
+        val sourceName = getSourceDirName(source)
+        val mangaName = getMangaDirName(manga)
+        val sourceDir = root.findFile(sourceName, true) ?: root.createDirectory(sourceName)
+        val mangaDir = sourceDir?.let { it.findFile(mangaName, true) ?: it.createDirectory(mangaName) }
+        if (mangaDir == null || !mangaDir.isDirectory) {
+            throw java.io.IOException(context.getString(R.string.invalid_download_location))
         }
+        DiskUtil.createNoMediaFile(mangaDir, context)
+        return mangaDir
     }
 
     /**
@@ -79,7 +59,8 @@ class DownloadProvider(
      *
      * @param source the source to query.
      */
-    fun findSourceDir(source: Source): UniFile? = downloadsDir.findFile(getSourceDirName(source), true)
+    fun findSourceDir(source: Source): UniFile? =
+        downloadsDir()?.findFile(getSourceDirName(source), true)
 
     /**
      * Returns the download directory for a manga if it exists.

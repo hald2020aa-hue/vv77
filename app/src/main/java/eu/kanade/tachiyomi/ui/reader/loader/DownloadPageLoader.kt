@@ -12,6 +12,9 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import uy.kohesive.injekt.injectLazy
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Loader used to load a chapter from the downloaded chapters.
@@ -27,10 +30,13 @@ class DownloadPageLoader(
     private val context: Application by injectLazy()
 
     private var zipPageLoader: ZipPageLoader? = null
+    private var temporaryArchive: File? = null
 
     override fun recycle() {
         super.recycle()
         zipPageLoader?.recycle()
+        temporaryArchive?.delete()
+        temporaryArchive = null
     }
 
     /**
@@ -47,8 +53,40 @@ class DownloadPageLoader(
     }
 
     private suspend fun getPagesFromArchive(chapterPath: UniFile): List<ReaderPage> {
-        val loader = ZipPageLoader(File(chapterPath.filePath!!)).also { zipPageLoader = it }
-        return loader.getPages()
+        // A document URI can refer to removable storage or a provider without a raw path.
+        // ZipFile requires a seekable File, so stage that archive in app-private cache.
+        val direct = chapterPath.filePath?.let(::File)?.takeIf { it.isFile && it.canRead() }
+        val archive = direct ?: File.createTempFile("reader-chapter-", ".cbz", context.cacheDir).also { temp ->
+            temporaryArchive = temp
+            try {
+                chapterPath.openInputStream().use { input ->
+                    temp.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                if (temp.length() == 0L) throw IOException("Empty chapter archive")
+            } catch (e: Throwable) {
+                temp.delete()
+                temporaryArchive = null
+                throw e
+            }
+        }
+        try {
+            check(!isRecycled)
+            val loader = ZipPageLoader(archive).also { zipPageLoader = it }
+            return loader.getPages()
+        } catch (e: Throwable) {
+            zipPageLoader?.recycle()
+            temporaryArchive?.delete()
+            temporaryArchive = null
+            throw e
+        }
     }
 
     private fun getPagesFromDirectory(): List<ReaderPage> {

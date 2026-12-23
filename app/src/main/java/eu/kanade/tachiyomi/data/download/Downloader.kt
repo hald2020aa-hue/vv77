@@ -5,14 +5,9 @@
 package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.Xml
-import androidx.core.net.toUri
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.cache.ChapterCache
@@ -542,32 +537,23 @@ class Downloader(
             notifier.onError(context.getString(R.string.couldnt_download_low_space), chapName)
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            !Environment.isExternalStorageManager()
-        ) {
-            val intent =
-                Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    "package:${context.packageName}".toUri(),
-                )
-
+        // SAF grants and app-owned folders work without MANAGE_EXTERNAL_STORAGE.
+        // Test the actual destination instead of demanding unrelated global permissions.
+        if (!mangaDir.canWrite()) {
             download.status = Download.State.ERROR
-            notifier.onError(
-                context.getString(R.string.external_storage_download_notice),
-                chapName,
-                download.manga.title,
-                intent,
-            )
+            notifier.onError(context.getString(R.string.invalid_download_location), chapName, download.manga.title)
             return
         }
         val chapterDirname = provider.getChapterDirName(download.chapter)
-        val tmpDir = mangaDir.createDirectory(chapterDirname + TMP_DIR_SUFFIX)
+        val tmpName = chapterDirname + TMP_DIR_SUFFIX
+        val tmpDir = mangaDir.findFile(tmpName, true) ?: mangaDir.createDirectory(tmpName)
+            ?: throw IOException(context.getString(R.string.invalid_download_location))
 
         try {
-            // If the page list already exists, start from the file
+            // Resolve fresh page URLs on every attempt; signed URLs may have expired.
+            // Existing complete temporary page files are reused below.
             val pageList =
-                download.pages ?: run {
-                    // Otherwise, pull page list from network and add them to download object
+                run {
                     val pages = download.source.getPageList(download.chapter)
 
                     if (pages.isEmpty()) {
@@ -655,7 +641,7 @@ class Downloader(
         tmpDir: UniFile,
     ) {
         // Capture the URL once; page state may be updated by the loader.
-        val imageUrl = page.imageUrl ?: return
+        val imageUrl = page.imageUrl?.takeIf { it.isNotBlank() } ?: return
 
         val digitCount = (download.pages?.size ?: 0).toString().length.coerceAtLeast(3)
         val filename = String.format("%0${digitCount}d", page.number)
@@ -724,6 +710,7 @@ class Downloader(
         page.progress = 0
         return flow {
             val file = tmpDir.createFile("$filename.tmp")
+                ?: throw IOException(context.getString(R.string.invalid_download_location))
             try {
                 download.source.getImage(page).use {
                     // Track bytes from the actual HTTP response as each chunk arrives.
@@ -785,7 +772,7 @@ class Downloader(
         val extension = try { ImageUtil.findImageType { cacheFile.inputStream() } } catch (_: IOException) { null }
             ?: return null
         val expected = cacheFile.length()
-        val tmpFile = tmpDir.createFile("$filename.tmp")
+        val tmpFile = tmpDir.createFile("$filename.tmp") ?: return null
         var committed = false
         try {
             val bytes = cacheFile.inputStream().use { input ->
@@ -814,8 +801,9 @@ class Downloader(
 
     private fun splitTallImageIfNeeded(page: Page, imageFile: UniFile): Boolean {
         if (!preferences.splitTallImages().get() || imageFile.name?.contains("__") == true) return true
-        val imageFilePath = imageFile.filePath
-            ?: throw IOException(context.getString(R.string.download_notifier_split_page_not_found, page.number))
+        // Splitting uses raw FileOutputStream; preserve the intact original on SAF providers.
+        if (imageFile.uri.scheme == "content") return true
+        val imageFilePath = imageFile.filePath ?: return true
         return try {
             ImageUtil.splitTallImage(imageFile, imageFilePath)
         } catch (e: Exception) {
@@ -868,6 +856,7 @@ class Downloader(
         chapter: Chapter,
     ) {
         val zip = mangaDir.createFile("$dirname.cbz$TMP_DIR_SUFFIX")
+            ?: throw IOException(context.getString(R.string.invalid_download_location))
         try {
             ZipOutputStream(BufferedOutputStream(zip.openOutputStream())).use { zipOut ->
                 tmpDir.listFiles()?.forEach { img ->

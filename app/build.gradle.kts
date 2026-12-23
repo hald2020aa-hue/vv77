@@ -135,8 +135,8 @@ android {
             // eu.kanade.tachiyomi.enhanced.debugJ2K (do not change this identity).
             applicationIdSuffix = ".enhanced" + designSuffixes.getValue(design)
             // Incremented for V22 so Android accepts the dev update over V21.
-            versionCode = AndroidVersions.versionCode + 4
-            versionNameSuffix = "-enhanced-v22-dev"
+            versionCode = AndroidVersions.versionCode + 5
+            versionNameSuffix = "-vnext-chapter-storage-fix"
         }
     }
 

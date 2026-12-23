@@ -121,9 +121,19 @@ class DownloadCache(
             .asFlow()
             .drop(1)
             .onEach {
-                lastRenew = 0L // invalidate cache
-                diskCacheFile.delete()
+                // Never show cached chapters from the previous download root.
+                renewJob?.cancel()
+                renewJob?.join()
+                persistJob?.cancel()
+                persistJob?.join()
+                synchronized(renewLock) {
+                    mangaFiles.clear()
+                    lastRenew = 0L
+                    _isInitialized.value = false
+                    diskCacheFile.delete()
+                }
                 _storageRevision.update { it + 1 }
+                forceRenewCache()
             }.launchIn(scope)
     }
 
@@ -134,11 +144,14 @@ class DownloadCache(
                 diskCacheFile.inputStream().use {
                     protoBuf.decodeFromByteArray<DiskCacheSnapshot>(it.readBytes())
                 }
-            snapshot.mangaFiles.forEach { (id, files) ->
-                mangaFiles[id] = files.toCollection(ConcurrentHashMap.newKeySet())
+            synchronized(renewLock) {
+                if (snapshot.location != preferences.downloadsDirectory().get()) return
+                snapshot.mangaFiles.forEach { (id, files) ->
+                    mangaFiles[id] = files.toCollection(ConcurrentHashMap.newKeySet())
+                }
+                lastRenew = System.currentTimeMillis()
+                _isInitialized.value = true
             }
-            lastRenew = System.currentTimeMillis()
-            _isInitialized.value = true
         } catch (e: Exception) {
             diskCacheFile.delete()
         }
@@ -158,7 +171,7 @@ class DownloadCache(
                 delay(1000)
                 ensureActive()
                 try {
-                    val snapshot = DiskCacheSnapshot(mangaFiles.mapValues { it.value.toList() })
+                    val snapshot = DiskCacheSnapshot(mangaFiles.mapValues { it.value.toList() }, preferences.downloadsDirectory().get())
                     val bytes = protoBuf.encodeToByteArray(snapshot)
                     ensureActive()
                     diskCacheFile.writeBytes(bytes)
@@ -425,6 +438,7 @@ class DownloadCache(
     @Serializable
     private data class DiskCacheSnapshot(
         val mangaFiles: Map<Long, List<String>> = emptyMap(),
+        val location: String = "",
     )
 
     /**

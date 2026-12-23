@@ -409,7 +409,18 @@ abstract class HttpSource : CatalogueSource {
             "The helper functions are inherently limiting and hides the underlying implementation. " +
                 "Source developers should make their own implementation according to their needs.",
     )
-    protected open fun pageListRequest(chapter: SChapter): Request = GET(baseUrl + chapter.url, headers)
+    protected open fun pageListRequest(chapter: SChapter): Request {
+        // Some extension versions persist absolute chapter URLs rather than paths.
+        // Do not prepend the source host to an already absolute HTTP(S) URL.
+        val url = chapter.url
+        val absolute = when {
+            url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true) -> url
+            url.startsWith("//") -> URI(baseUrl).scheme + ":" + url
+            url.startsWith("/") -> baseUrl.trimEnd('/') + url
+            else -> baseUrl.trimEnd('/') + "/" + url
+        }
+        return GET(absolute, headers)
+    }
 
     /**
      * Parses the response from the site and returns a list of pages.

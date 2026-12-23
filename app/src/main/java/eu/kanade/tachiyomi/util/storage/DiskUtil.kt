@@ -30,7 +30,7 @@ object DiskUtil {
      */
     fun getAvailableStorageSpace(f: UniFile): Long =
         try {
-            val stat = StatFs(f.uri.path)
+            val stat = StatFs(f.filePath ?: throw IllegalArgumentException("No filesystem path"))
             stat.availableBlocksLong * stat.blockSizeLong
         } catch (_: Exception) {
             -1L
@@ -65,12 +65,15 @@ object DiskUtil {
         dir: UniFile?,
         context: Context?,
     ) {
-        if (dir != null && dir.exists()) {
-            val nomedia = dir.findFile(".nomedia")
-            if (nomedia == null) {
+        // Some document providers cannot create hidden files or expose a raw path.
+        // A gallery hint must never prevent reading or downloading a chapter.
+        try {
+            if (dir != null && dir.exists() && dir.findFile(".nomedia") == null) {
                 dir.createFile(".nomedia")
-                context?.let { scanMedia(it, dir.filePath) }
+                dir.filePath?.let { path -> context?.let { scanMedia(it, path) } }
             }
+        } catch (_: Exception) {
+            // Best effort.
         }
     }
 
