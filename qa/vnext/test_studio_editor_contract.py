@@ -26,6 +26,11 @@ class StudioEditorContract(unittest.TestCase):
         self.assertIn("output.outputStream()",export)
         self.assertIn("page.open().use",export)
         self.assertIn("ActivityResultContracts.CreateDocument",read("ReaderActivity.kt"))
+    def test_reader_actions_exist_in_both_menu_variants(self):
+        for flavor in ("main", "dev"):
+            xml = (ROOT / f"app/src/{flavor}/res/menu/reader.xml").read_text()
+            for action in ("action_studio_offline", "action_studio_context", "action_studio_export"):
+                self.assertIn("@+id/" + action, xml)
     def test_preview_package_separate_and_model_pinned(self):
         gradle=(ROOT/"app/build.gradle.kts").read_text()
         self.assertIn('getOrElse(true)',gradle)
