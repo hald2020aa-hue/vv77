@@ -142,8 +142,8 @@ android {
                 manifestPlaceholders["studioAppLabel"] = "@string/studio_preview_label"
                 manifestPlaceholders["studioLauncherLabel"] = "@string/studio_preview_label"
             }
-            versionCode = AndroidVersions.versionCode + 7
-            versionNameSuffix = "-ai-studio-v2"
+            versionCode = AndroidVersions.versionCode + 8
+            versionNameSuffix = "-ai-studio-v3"
         }
     }
 

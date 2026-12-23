@@ -1333,6 +1333,11 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             append("\nالاكتشاف التلقائي: ")
             append(if (translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)) "مفعّل" else "متوقف")
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
+            val failedPages = state?.translated?.values.orEmpty().filter { it.error != null }
+            for (failed in failedPages.take(8)) {
+                append("\nصفحة ").append(failed.pageIndex + 1).append(": ").append(failed.error)
+            }
+
             append("\nوضع الترجمة السياقية الاختياري: ").append(if (studioRemote.isEnabled()) "مفعّل" else "متوقف (محلي)")
             append("\nالصفحات التي استلمت مراجعة سياقية: ").append(state?.translated?.values?.count { it.contextReviewed } ?: 0)
             val allDialogues = state?.translated?.values.orEmpty().flatMap { it.blocks }
@@ -1786,8 +1791,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             return
         }
         val message = when {
-            translated?.error != null -> "فشلت ترجمة الصفحة؛ اضغط لإعادة المحاولة"
-            translated != null -> "لم يُعثر على نص في الصفحة الحالية"
+            translated?.error != null -> if (translated.blocks.isNotEmpty()) "ترجمة جزئية؛ اضغط لإكمالها" else "تعذرت ترجمة الصفحة؛ اضغط لإعادة المحاولة"
+            translated != null -> "لا يوجد نص مكتشف؛ اضغط لإعادة الفحص"
             progress.running -> progress.message.ifBlank {
                 getString(R.string.v6_translation_processing, progress.processedPages, progress.totalPages)
             }
@@ -1817,6 +1822,8 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 if (current.chapterId != chapterId) return@setOnClickListener
                 if (current.pageFor(chapterId, currentPage.index)?.error != null) {
                     retryFailedTranslations()
+                } else if (!current.running && current.pageFor(chapterId, currentPage.index)?.blocks.isNullOrEmpty()) {
+                    requestVisibleTranslation(currentPage, automatic = false)
                 } else if (!current.running && current.processedPages == 0) {
                     // The ML Kit model itself may have failed to download; let the user restart.
                     askChapterTranslationLanguage()
@@ -1861,7 +1868,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
         val chapterPages = translatedPage?.chapter?.pages
         val first = progress.pageFor(chapterId, image.translationPageIndex)
         val firstBlocks = displayTranslationBlocks(
-            chapterPages?.getOrNull(image.translationPageIndex), first?.takeIf { it.error == null }?.blocks.orEmpty(),
+            chapterPages?.getOrNull(image.translationPageIndex), first?.blocks.orEmpty(),
         )
         val spread = image.translationSpreadGeometry
         val blocks = when {
@@ -1870,7 +1877,7 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
                 buildList {
                     firstBlocks.forEach { add(spread.primary.project(it)) }
                     displayTranslationBlocks(
-                        chapterPages?.getOrNull(image.translationExtraPageIndex), second?.takeIf { it.error == null }?.blocks.orEmpty(),
+                        chapterPages?.getOrNull(image.translationExtraPageIndex), second?.blocks.orEmpty(),
                     ).forEach { add(spread.secondary.project(it)) }
                 }
             }

@@ -89,9 +89,10 @@ class ReaderBubbleOverlayView(
         for ((block, original) in projected) {
             if (mode != ReaderTranslationMode.LEGACY) {
                 if (mode == ReaderTranslationMode.SMART_REPLACE) {
-                    // Unplaced text remains available in the translation panel/editor.
-                    // Never obscure the artwork with a second floating copy of the dialogue.
-                    drawSafeInnerText(canvas, block, original)
+                    // Do not silently hide a successful translation. If paper repair is
+                    // uncertain, preserve the original and show the halo-only nearby text.
+                    if (drawSafeInnerText(canvas, block, original)) continue
+                    drawSubtitle(canvas, block, original, occupied, false)
                     continue
                 }
                 drawSubtitle(canvas, block, original, occupied, mode == ReaderTranslationMode.DUAL_LANGUAGE)

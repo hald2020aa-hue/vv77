@@ -156,17 +156,17 @@ class OnDeviceChapterTranslator(
             // reuse those entries: the user must be able to retry the actual text.
             // Prefer in-memory edits over older values from disk, never mix resolved languages.
             val existing = disk + previous.takeIf { previousLanguage == source }
-                ?.translated?.filterValues { hasReadableTranslation(it) }.orEmpty()
+                ?.translated?.filterValues { hasReadableTranslation(it) || it.error != null && it.blocks.any { b -> b.arabic.isNotBlank() } }.orEmpty()
             val retained = if (forceVisibleOcr) existing - currentPageIndex else existing
             val ordered = when {
-                onlyVisiblePage -> listOf(currentPageIndex).filterNot { it in retained }
+                onlyVisiblePage -> listOf(currentPageIndex).filterNot { retained[it]?.let(::hasReadableTranslation) == true }
                 retryFailedOnly -> failedPageRetryOrder(pages.size, currentPageIndex, retryIndices)
-                else -> translationPageOrder(pages.size, currentPageIndex).filterNot { it in retained }
+                else -> translationPageOrder(pages.size, currentPageIndex).filterNot { retained[it]?.let(::hasReadableTranslation) == true }
             }
             _progress.value = _progress.value.copy(
                 translated = retained,
                 processedPages = retained.size,
-                failedPages = 0,
+                failedPages = retained.values.count { it.error != null },
                 message = "اللغة المكتشفة: ${source.arabicName}؛ استُعيدت ${retained.size} صفحة محفوظة",
             )
             if (ordered.isEmpty()) {
@@ -203,10 +203,10 @@ class OnDeviceChapterTranslator(
                 coroutineContext.ensureActive()
                 val page = pages[pageIndex]
                 _progress.value = _progress.value.copy(
-                    message = "OCR ثم الترجمة العربية: الصفحة ${pageIndex + 1} من ${pages.size}",
+                    message = "قراءة النص والترجمة: الصفحة ${pageIndex + 1} من ${pages.size}",
                 )
                 val translated = try {
-                    withTimeoutOrNull(120_000L) {
+                    withTimeoutOrNull(155_000L) {
                         val local = translatePage(page, reader, englishTranslator, arabicTranslator, allowDiskCache)
                         contextualize(local, existing = _progress.value.translated)
                     }
@@ -217,7 +217,8 @@ class OnDeviceChapterTranslator(
                     TranslatedReaderPage(page.index, emptyList(), classifyTranslationError(e))
                 }
                 val current = _progress.value
-                val results = current.translated + (page.index to translated)
+                val recovered = keepPartialTranslation(existing[page.index], translated)
+                val results = current.translated + (page.index to recovered)
                 _progress.value = current.copy(
                     translated = results,
                     processedPages = results.size,
@@ -237,12 +238,14 @@ class OnDeviceChapterTranslator(
                 }
             }
             val failures = _progress.value.failedPages
+            val withoutText = _progress.value.translated.values.count { it.error == null && it.blocks.isEmpty() }
             _progress.value = _progress.value.copy(
                 running = false,
                 message = when {
                     onlyVisiblePage && failures == 0 -> "انتهت معالجة الصفحة"
+                    failures == 0 && withoutText > 0 -> "اكتملت المعالجة؛ $withoutText صفحات دون نص مكتشف"
                     failures == 0 -> "اكتملت ترجمة الفصل"
-                    else -> "انتهت المعالجة؛ فشل $failures صفحات ويمكن إعادة المحاولة"
+                    else -> "انتهت المعالجة؛ تعذرت أو لم تكتمل ترجمة $failures صفحات، اضغط لإعادة المحاولة"
                 },
             )
         } catch (e: CancellationException) {
@@ -345,7 +348,14 @@ class OnDeviceChapterTranslator(
         respectSavedEdits: Boolean,
     ): TranslatedReaderPage {
         val blocks = mutableListOf<TranslatedTextBlock>()
-        scanOcrFrames(page) { bitmap, slice, lifetime ->
+        var issue: String? = null
+        var anyOcrText = false
+        var scannedFrames = 0
+        val completed = try {
+            withTimeoutOrNull(120_000L) {
+                scanOcrFrames(page) { bitmap, slice, lifetime ->
+            scannedFrames++
+            try {
             // Bubble-first: scan independent model and enclosure proposals even if full-tile OCR is empty.
             val (sw, sh, pixels) = withContext(Dispatchers.Default) {
                 val longest = max(bitmap.width, bitmap.height)
@@ -373,7 +383,16 @@ class OnDeviceChapterTranslator(
                 return hasSavedFragmentEdit(page, text, NormalizedBubbleRect(global.left, global.top, global.right, global.bottom))
             }
             val protectedRects = mutableSetOf<Rect>()
-            val recognized = recognizeVnextTile(recognizer, bitmap, lifetime)
+            var firstRead: Text? = null
+            repeat(2) {
+                if (firstRead == null) {
+                    try {
+                        firstRead = withTimeoutOrNull(12_000L) { recognizeVnextTile(recognizer, bitmap, lifetime) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* retry OCR once before reporting a frame error */ }
+                }
+            }
+            val recognized = firstRead ?: throw IllegalStateException("تعذرت قراءة جزء من الصورة بعد محاولتين")
             val global = recognized.textBlocks.mapNotNull { b ->
                 val bounds = b.boundingBox ?: return@mapNotNull null
                 val raw = cleanOcrDialogue(b.text)
@@ -394,7 +413,9 @@ class OnDeviceChapterTranslator(
             for (candidate in candidates) {
                 coroutineContext.ensureActive()
                 val center = slice.start + (candidate.top + candidate.bottom) / 2f * slice.height
-                if (center < slice.keepStart || center >= slice.keepEnd || rescans >= 16) continue
+                if (center < slice.keepStart || center >= slice.keepEnd || rescans >= 6) continue
+                val known = valid.filter { bubbleOwns(candidate, glyph(it.second)) }
+                if (!needsBubbleRescan(known.map { it.third })) continue
                 if (protectedRects.any { bubbleIntersection(candidate, glyph(it)) > 0f }) continue
                 val cropRect = Rect(
                     (candidate.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1),
@@ -407,17 +428,20 @@ class OnDeviceChapterTranslator(
                 // Insets exclude decorative border pixels that the OCR can misread as letters.
                 // Existing global OCR preserves lines near the edge if this crop misses them.
                 cropRect.inset((cropRect.width() * .06f).toInt(), (cropRect.height() * .09f).toInt())
-                val crop = withContext(Dispatchers.Default) {
-                    val image = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
-                    val factor = min(2f, 420f / image.width).coerceAtLeast(1f)
-                    if (factor > 1.1f && image.width * image.height * factor * factor < 1_500_000) {
-                        Bitmap.createScaledBitmap(image, (image.width * factor).toInt(), (image.height * factor).toInt(), true)
-                            .also { if (it !== image && image !== bitmap) image.recycle() }
-                    } else image
-                }
+                val crop = try {
+                    withContext(Dispatchers.Default) {
+                        val image = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+                        val factor = min(2f, 420f / image.width).coerceAtLeast(1f)
+                        if (factor > 1.1f && image.width * image.height * factor * factor < 1_500_000) {
+                            try { Bitmap.createScaledBitmap(image, (image.width * factor).toInt(), (image.height * factor).toInt(), true) }
+                            finally { if (image !== bitmap) image.recycle() }
+                        } else image
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { continue }
                 val cropLifetime = OcrInputLifetime { if (crop !== bitmap) crop.recycle() }
                 try {
-                    val recovered = recognizeVnextTile(recognizer, crop, cropLifetime)
+                    val recovered = withTimeoutOrNull(6_000L) { recognizeVnextTile(recognizer, crop, cropLifetime) } ?: continue
                     val local = extractBubbleOcr(recovered, crop.width, crop.height).map { (prior, rect, raw) ->
                         val projected = Rect(
                             cropRect.left + (rect.left.toFloat() * cropRect.width() / crop.width).toInt(),
@@ -433,9 +457,12 @@ class OnDeviceChapterTranslator(
                         valid.removeAll(prior.filterNot { isNonDialogueCredit(it.third) }.toSet())
                         valid += local.filterNot { item -> valid.any { it.second == item.second && it.third == item.third } }
                     }
-                } finally { cropLifetime.release() }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* optional crop failure must not discard global OCR */ }
+                finally { cropLifetime.release() }
             }
             if (valid.isEmpty()) return@scanOcrFrames true
+            if (valid.any { !isNonDialogueCredit(it.third) && it.third.any(Char::isLetterOrDigit) }) anyOcrText = true
             val glyphBoxes = valid.map { glyph(it.second) }
             val fragments = glyphBoxes.mapIndexed { index, box -> OcrDialogueFragment(valid[index].third, box) }
             val owned = valid.indices.filterTo(mutableSetOf()) { index ->
@@ -453,6 +480,7 @@ class OnDeviceChapterTranslator(
                         detectSpeechBalloonRegion(pixels, sw, sh, extent, neighbors)
                             ?: trained?.match(extent, neighbors)
                             ?: detectStudioBalloonRegion(pixels, sw, sh, extent, neighbors)
+                            ?: verifiedNarrationPaper(pixels, sw, sh, indices.map { glyphBoxes[it] }, neighbors + credits)
                 }
                 val direction = if (activeLanguage == SourceTextLanguage.JAPANESE || activeLanguage == SourceTextLanguage.CHINESE)
                     DialogueDirection.RIGHT_TO_LEFT else DialogueDirection.LEFT_TO_RIGHT
@@ -470,23 +498,32 @@ class OnDeviceChapterTranslator(
                         if (respectSavedEdits && hasSavedFragmentEdit(page, group.text,
                             NormalizedBubbleRect(previous.left, previous.top, previous.right, previous.bottom))) null
                         else trained?.match(box, neighbors) ?: detectStudioBalloonRegion(pixels, sw, sh, box, neighbors)
+                            ?: verifiedNarrationPaper(pixels, sw, sh, group.indices.map { glyphBoxes[it] }, neighbors + credits)
                     }
                 }
-                val mask = if (detected != null) withContext(Dispatchers.Default) {
+                fun maskFor(region: NormalizedBubbleRect, densePaper: Boolean = false): TranslationInkMask? {
                     val masks = group.indices.map { index ->
                         val glyph = glyphBoxes[index]
-                        safeFlatLineInk(pixels, sw, sh, glyph, detected, credits)
-                            ?: safeSelectiveLightInk(pixels, sw, sh, glyph, detected, credits)
-                            ?: safeLightBubbleInk(pixels, sw, sh, glyph, detected)?.takeUnless { ink -> ink.spans.any { span -> credits.any { bubbleIntersection(span, it) > 0f } } }
-                            ?: safeGradientBubbleInk(pixels, sw, sh, glyph, detected)
-                            ?: safeStudioBubbleInk(pixels, sw, sh, glyph, detected)
+                        safeFlatLineInk(pixels, sw, sh, glyph, region, credits, verifiedDensePaper = densePaper)
+                            ?: safeSelectiveLightInk(pixels, sw, sh, glyph, region, credits)
+                            ?: safeLightBubbleInk(pixels, sw, sh, glyph, region)?.takeUnless { ink -> ink.spans.any { span -> credits.any { bubbleIntersection(span, it) > 0f } } }
+                            ?: safeGradientBubbleInk(pixels, sw, sh, glyph, region)
+                            ?: safeStudioBubbleInk(pixels, sw, sh, glyph, region)
                     }
                     // Never erase the gap between separate OCR fragments or partly hide a group.
-                    combineDialogueInk(masks)?.takeUnless { ink ->
+                    return combineDialogueInk(masks)?.takeUnless { ink ->
                         ink.spans.any { span -> credits.any { bubbleIntersection(span, it) > 0f } }
                     }
+                }
+                val primaryMask = if (detected != null) withContext(Dispatchers.Default) { maskFor(detected) } else null
+                val localPaper = if (primaryMask == null && group.indices.none { it in protected }) withContext(Dispatchers.Default) {
+                    val other = glyphBoxes.filterIndexed { index, _ -> index !in group.indices }
+                    verifiedNarrationPaper(pixels, sw, sh, group.indices.map { glyphBoxes[it] }, other)
                 } else null
-                val tileRect = detected ?: box
+                val localMask = if (localPaper != null) withContext(Dispatchers.Default) { maskFor(localPaper, densePaper = true) } else null
+                val mask = primaryMask ?: localMask
+                val resolved = if (primaryMask == null && localMask != null) localPaper else detected
+                val tileRect = resolved ?: box
                 val fullRect = ocrTileToPageRect(
                     tileRect.left, tileRect.top, tileRect.right, tileRect.bottom,
                     slice,
@@ -498,29 +535,51 @@ class OnDeviceChapterTranslator(
                         previous
                     } else group.text
                 } else group.text
-                val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
-                    toEnglish.translate(raw).awaitTask()
-                } else if (activeLanguage == SourceTextLanguage.ENGLISH) prepareEnglishBubble(raw) else raw
-                val machineArabic = toArabic.translate(english).awaitTask()
-                val arabic = if (activeLanguage == SourceTextLanguage.ENGLISH) correctEnglishBubbleArabic(raw, machineArabic) else machineArabic
+                var arabic: String? = null
+                for (attempt in 0..1) {
+                    try {
+                        arabic = withTimeoutOrNull(12_000L) {
+                            val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
+                                toEnglish.translate(raw).awaitTask()
+                            } else if (activeLanguage == SourceTextLanguage.ENGLISH) prepareEnglishBubble(raw) else raw
+                            val machineArabic = toArabic.translate(english).awaitTask()
+                            (if (activeLanguage == SourceTextLanguage.ENGLISH) correctEnglishBubbleArabic(raw, machineArabic) else machineArabic)
+                                .takeIf { it.isNotBlank() && (raw.none(Char::isLetter) || it.any { c -> c.isLetter() && c.code in 0x0600..0x06ff }) }
+                        }
+                        if (arabic != null) break
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* one bounded retry without losing other groups */ }
+                }
+                if (arabic == null) {
+                    issue = "تعذرت ترجمة بعض النصوص؛ أعد محاولة الصفحة"
+                    continue
+                }
                 blocks += TranslatedTextBlock(
-                    raw, arabic, fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
-                    bubbleDetected = detected != null,
+                    raw, requireNotNull(arabic), fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
+                    bubbleDetected = resolved != null,
                     inkMask = mask?.copy(spans = mask.spans.map {
                         val projected = ocrTileToPageRect(it.left, it.top, it.right, it.bottom, slice)
                         NormalizedBubbleRect(projected.left, projected.top, projected.right, projected.bottom)
                     }),
                 )
             }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { issue = classifyTranslationError(e) }
             true
-        }
+                }
+                true
+            } ?: false
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { issue = classifyTranslationError(e); false }
+        if (!completed && issue == null) issue = "انتهت مهلة معالجة الصفحة؛ حُفظت النتائج المتاحة ويمكن إعادة المحاولة"
         return if (blocks.isEmpty()) {
-            TranslatedReaderPage(page.index, emptyList(),
-                "لم يتعرف OCR على نص واضح في الصفحة؛ جرّب اللغة يدويًا أو أعد المحاولة")
+            // A fully scanned page with no detected text is different from a failed OCR task.
+            TranslatedReaderPage(page.index, emptyList(), issue ?: if (scannedFrames == 0 || anyOcrText)
+                "لم تُترجم النصوص المكتشفة؛ جرّب اللغة يدويًا أو أعد المحاولة" else null)
         } else {
             val direction = if (activeLanguage == SourceTextLanguage.JAPANESE || activeLanguage == SourceTextLanguage.CHINESE)
                 DialogueDirection.RIGHT_TO_LEFT else DialogueDirection.LEFT_TO_RIGHT
-            TranslatedReaderPage(page.index, orderedDialogueIndices(blocks, direction).map { blocks[it] })
+            TranslatedReaderPage(page.index, orderedDialogueIndices(blocks, direction).map { blocks[it] }, issue)
         }
     }
 
@@ -764,6 +823,7 @@ class OnDeviceChapterTranslator(
         val loader = page.chapter.pageLoader ?: error("تعذر الوصول إلى محرك صفحات الفصل")
         // PageLoader.loadPage may never return. Cancel only our subscription on status change;
         // the already ready page and shared reader cache are NOT deleted.
+        if (page.status == Page.State.ERROR) loader.retryPage(page)
         val request = launch(Dispatchers.IO) { loader.loadPage(page) }
         try {
             val state = withTimeout(90_000L) {
@@ -795,7 +855,7 @@ private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { c
         if (!continuation.isActive) return@addOnCompleteListener
         when {
             task.isSuccessful -> continuation.resume(task.result)
-            task.isCanceled -> continuation.cancel(CancellationException("أُلغيت المهمة"))
+            task.isCanceled -> continuation.resumeWithException(IllegalStateException("ألغى محرك التعرف أو الترجمة المهمة"))
             else -> continuation.resumeWithException(task.exception ?: IllegalStateException("فشل محرك ML Kit"))
         }
     }

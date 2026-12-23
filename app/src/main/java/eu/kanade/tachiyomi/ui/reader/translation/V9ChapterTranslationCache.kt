@@ -21,7 +21,7 @@ class V9ChapterTranslationCache(context: Context) {
     private fun key(chapter: ReaderChapter, source: SourceTextLanguage): String {
         val pages = chapter.pages.orEmpty()
         val fingerprint = buildString {
-            append("bubble-first-2|")
+            append("bubble-recovery-3|")
             append(chapter.chapter.id)
             append('|')
             append(source.tag)

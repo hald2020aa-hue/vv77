@@ -176,6 +176,7 @@ internal fun correctEnglishBubbleArabic(source: String, translated: String): Str
 internal fun safeFlatLineInk(
     pixels: IntArray, width: Int, height: Int, glyph: NormalizedBubbleRect,
     bubble: NormalizedBubbleRect, protected: List<NormalizedBubbleRect>,
+    verifiedDensePaper: Boolean = false,
 ): TranslationInkMask? {
     if (width < 12 || height < 12 || width.toLong() * height != pixels.size.toLong()) return null
     val l = kotlin.math.floor(glyph.left * width).toInt() - 1
@@ -198,7 +199,7 @@ internal fun safeFlatLineInk(
         for (y in t until b) { add(pixels[y * width + l - 1]); add(pixels[y * width + r]) }
     }
     val paper = ring.filter { neutral(it) && gray(it) >= 221 }.sortedBy { gray(it) }
-    if (paper.size * 100 < ring.size * 92) return null
+    if (paper.size * 100 < ring.size * (if (verifiedDensePaper) 98 else 92)) return null
     val base = paper[paper.size / 2]
     if (paper.any { kotlin.math.abs(gray(it) - gray(base)) > 14 }) return null
     var foreground = 0
@@ -208,7 +209,10 @@ internal fun safeFlatLineInk(
         if (!neutral(p) || gray(p) > gray(base) + 15) return null
         if (gray(p) < gray(base) - 12) foreground++
     }
-    if (foreground < 2 || foreground * 100 > area * 49) return null
+    // Bold all-cap narration can exceed 49% foreground (e.g. 53–55% in
+    // real samples). Only allow dense ink after the surrounding local paper was
+    // independently verified, and never relax the neutral-color or credit check.
+    if (foreground < 2 || foreground * 100 > area * (if (verifiedDensePaper) 70 else 49)) return null
     return TranslationInkMask(base, listOf(patch))
 }
 
