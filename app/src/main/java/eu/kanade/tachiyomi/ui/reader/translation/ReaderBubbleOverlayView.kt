@@ -88,7 +88,12 @@ class ReaderBubbleOverlayView(
         if (mode != ReaderTranslationMode.LEGACY) occupied += projected.map { it.second.subtitleBounds() }
         for ((block, original) in projected) {
             if (mode != ReaderTranslationMode.LEGACY) {
-                if (mode == ReaderTranslationMode.SMART_REPLACE && drawSafeInnerText(canvas, block, original)) continue
+                if (mode == ReaderTranslationMode.SMART_REPLACE) {
+                    // Unplaced text remains available in the translation panel/editor.
+                    // Never obscure the artwork with a second floating copy of the dialogue.
+                    drawSafeInnerText(canvas, block, original)
+                    continue
+                }
                 drawSubtitle(canvas, block, original, occupied, mode == ReaderTranslationMode.DUAL_LANGUAGE)
                 continue
             }
@@ -117,9 +122,10 @@ class ReaderBubbleOverlayView(
 
     private fun drawSafeInnerText(canvas: Canvas, block: TranslatedTextBlock, box: RectF): Boolean {
         val ink = block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() } ?: return false
-        val padding = (min(box.width(), box.height()) * 0.10f).coerceAtLeast(2f * screenDensity)
+        // Insets keep text within a rounded balloon's interior instead of its corners.
+        val padding = (box.width() * 0.15f).coerceAtLeast(2f * screenDensity)
         val usableWidth = (box.width() - padding * 2).toInt()
-        val usableHeight = (box.height() - padding * 2).toInt()
+        val usableHeight = (box.height() * .74f).toInt()
         if (usableWidth < 12 || usableHeight < 12) return false
         textPaint.color = block.studioTextColor ?: studioContrast(ink.color)
         val text = fitText(block.arabic, usableWidth, usableHeight, false, block.studioFontScale ?: 1f) ?: return false
@@ -215,7 +221,7 @@ class ReaderBubbleOverlayView(
     private fun fitText(text: String, width: Int, height: Int, source: Boolean, localScale: Float = 1f): StaticLayout? {
         if (width < 1 || height < 1 || text.isEmpty()) return null
         textPaint.typeface = if (source) android.graphics.Typeface.DEFAULT else arabicTypeface
-        val smallest = 10f * scaledDensity
+        val smallest = (if (source) 10f else 7f) * scaledDensity
         var size = (if (source) 14f else 21f) * scaledDensity * fontScale * localScale.coerceIn(.6f, 1.8f)
         size = size.coerceAtLeast(smallest)
         while (true) {
@@ -226,7 +232,7 @@ class ReaderBubbleOverlayView(
                 .setLineSpacing(0f, if (source) 1f else typography.lineMultiplier)
                 .setIncludePad(false)
                 .build()
-            if (layout.height <= height) return layout
+            if (layout.height <= height && (0 until layout.lineCount).all { layout.getLineWidth(it) <= width }) return layout
             if (size <= smallest) return null
             size = (size * .86f).coerceAtLeast(smallest)
         }

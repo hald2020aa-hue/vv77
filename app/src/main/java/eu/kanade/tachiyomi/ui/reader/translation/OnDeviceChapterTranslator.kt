@@ -346,31 +346,7 @@ class OnDeviceChapterTranslator(
     ): TranslatedReaderPage {
         val blocks = mutableListOf<TranslatedTextBlock>()
         scanOcrFrames(page) { bitmap, slice, lifetime ->
-            val recognized = recognizeVnextTile(recognizer, bitmap, lifetime)
-            val valid = recognized.textBlocks.mapNotNull { b ->
-                val bounds = b.boundingBox ?: return@mapNotNull null
-                val legacyVerticalCjk = (activeLanguage == SourceTextLanguage.JAPANESE ||
-                    activeLanguage == SourceTextLanguage.CHINESE) &&
-                    bounds.height() >= bounds.width() * 1.45f && b.lines.size > 1
-                val priorRaw = if (legacyVerticalCjk) {
-                    b.lines.sortedWith(compareByDescending<com.google.mlkit.vision.text.Text.Line> {
-                        it.boundingBox?.centerX() ?: Int.MIN_VALUE
-                    }.thenBy { it.boundingBox?.top ?: 0 }).joinToString("") { it.text.trim() }
-                } else b.text
-                val newRaw = if (activeLanguage == SourceTextLanguage.JAPANESE) {
-                    val runs = b.lines.mapNotNull run@{ line ->
-                        val rect = line.boundingBox ?: return@run null
-                        JapaneseOcrRun(line.text, rect.left, rect.top, rect.right, rect.bottom)
-                    }
-                    if (runs.size == b.lines.size) orderJapaneseVerticalRuns(runs, bounds.width(), bounds.height()) else null
-                } else null
-                val dialogue = cleanOcrDialogue(newRaw ?: if (activeLanguage == SourceTextLanguage.JAPANESE) b.text else priorRaw)
-                if (dialogue.isEmpty()) return@mapNotNull null
-                Triple(cleanOcrDialogue(priorRaw), bounds, dialogue)
-            }
-            if (valid.isEmpty()) return@scanOcrFrames true
-            // Segmentation is bounded to a 640px thumbnail of THIS tile, not
-            // a severely downsampled full webtoon strip.
+            // Bubble-first: scan independent model and enclosure proposals even if full-tile OCR is empty.
             val (sw, sh, pixels) = withContext(Dispatchers.Default) {
                 val longest = max(bitmap.width, bitmap.height)
                 val scale = min(1f, 640f / longest)
@@ -378,54 +354,115 @@ class OnDeviceChapterTranslator(
                 val h = max(1, (bitmap.height * scale).toInt())
                 val sample = if (w == bitmap.width && h == bitmap.height) bitmap
                     else Bitmap.createScaledBitmap(bitmap, w, h, true)
-                val pixels = IntArray(w * h)
-                try { sample.getPixels(pixels, 0, w, 0, 0, w, h) }
+                val data = IntArray(w * h)
+                try { sample.getPixels(data, 0, w, 0, 0, w, h) }
                 finally { if (sample !== bitmap) sample.recycle() }
-                Triple(w, h, pixels)
+                Triple(w, h, data)
             }
-            val glyphBoxes = valid.map { (_, rect, _) ->
-                NormalizedBubbleRect(rect.left.toFloat() / bitmap.width, rect.top.toFloat() / bitmap.height,
-                    rect.right.toFloat() / bitmap.width, rect.bottom.toFloat() / bitmap.height)
+            val trained = withContext(Dispatchers.Default) { studioModel.predict(pixels, sw, sh) }
+            val candidates = withContext(Dispatchers.Default) {
+                combineBubbleCandidates(findEnclosedBubbleRegions(pixels, sw, sh), trained?.regions().orEmpty())
             }
+            fun glyph(rect: Rect) = NormalizedBubbleRect(
+                rect.left.toFloat() / bitmap.width, rect.top.toFloat() / bitmap.height,
+                rect.right.toFloat() / bitmap.width, rect.bottom.toFloat() / bitmap.height,
+            )
+            fun saved(text: String, rect: NormalizedBubbleRect): Boolean {
+                if (!respectSavedEdits || text.isBlank()) return false
+                val global = ocrTileToPageRect(rect.left, rect.top, rect.right, rect.bottom, slice)
+                return hasSavedFragmentEdit(page, text, NormalizedBubbleRect(global.left, global.top, global.right, global.bottom))
+            }
+            val protectedRects = mutableSetOf<Rect>()
+            val recognized = recognizeVnextTile(recognizer, bitmap, lifetime)
+            val global = recognized.textBlocks.mapNotNull { b ->
+                val bounds = b.boundingBox ?: return@mapNotNull null
+                val raw = cleanOcrDialogue(b.text)
+                val box = glyph(bounds)
+                val previousContour = if (respectSavedEdits) detectSpeechBalloonRegion(pixels, sw, sh, box) else null
+                if (saved(raw, box) || previousContour?.let { saved(raw, it) } == true) {
+                    protectedRects += bounds
+                    Triple(raw, bounds, raw)
+                } else null
+            }
+            val valid = extractBubbleOcr(recognized, bitmap.width, bitmap.height)
+                .filterNot { fragment -> protectedRects.any { it.contains(fragment.second) } }.toMutableList()
+            valid += global
+
+            // Re-read every plausible enclosed region at source-tile resolution. This also
+            // recovers thought bubbles that full-page OCR overlooked in tall webtoon pages.
+            var rescans = 0
+            for (candidate in candidates) {
+                coroutineContext.ensureActive()
+                val center = slice.start + (candidate.top + candidate.bottom) / 2f * slice.height
+                if (center < slice.keepStart || center >= slice.keepEnd || rescans >= 16) continue
+                if (protectedRects.any { bubbleIntersection(candidate, glyph(it)) > 0f }) continue
+                val cropRect = Rect(
+                    (candidate.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1),
+                    (candidate.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1),
+                    kotlin.math.ceil(candidate.right * bitmap.width).toInt().coerceIn(1, bitmap.width),
+                    kotlin.math.ceil(candidate.bottom * bitmap.height).toInt().coerceIn(1, bitmap.height),
+                )
+                if (cropRect.width() < 18 || cropRect.height() < 12 || cropRect.width().toLong() * cropRect.height() > 1_000_000L) continue
+                rescans++
+                // Insets exclude decorative border pixels that the OCR can misread as letters.
+                // Existing global OCR preserves lines near the edge if this crop misses them.
+                cropRect.inset((cropRect.width() * .06f).toInt(), (cropRect.height() * .09f).toInt())
+                val crop = withContext(Dispatchers.Default) {
+                    val image = Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+                    val factor = min(2f, 420f / image.width).coerceAtLeast(1f)
+                    if (factor > 1.1f && image.width * image.height * factor * factor < 1_500_000) {
+                        Bitmap.createScaledBitmap(image, (image.width * factor).toInt(), (image.height * factor).toInt(), true)
+                            .also { if (it !== image && image !== bitmap) image.recycle() }
+                    } else image
+                }
+                val cropLifetime = OcrInputLifetime { if (crop !== bitmap) crop.recycle() }
+                try {
+                    val recovered = recognizeVnextTile(recognizer, crop, cropLifetime)
+                    val local = extractBubbleOcr(recovered, crop.width, crop.height).map { (prior, rect, raw) ->
+                        val projected = Rect(
+                            cropRect.left + (rect.left.toFloat() * cropRect.width() / crop.width).toInt(),
+                            cropRect.top + (rect.top.toFloat() * cropRect.height() / crop.height).toInt(),
+                            cropRect.left + kotlin.math.ceil(rect.right.toFloat() * cropRect.width() / crop.width).toInt(),
+                            cropRect.top + kotlin.math.ceil(rect.bottom.toFloat() * cropRect.height() / crop.height).toInt(),
+                        )
+                        Triple(prior, projected, raw)
+                    }.filter { bubbleOwns(candidate, glyph(it.second)) }
+                    val prior = valid.filter { bubbleOwns(candidate, glyph(it.second)) }
+                    // Never replace a longer successful global read by an incomplete crop.
+                    if (preferBubbleCrop(prior.map { it.third }, local.map { it.third })) {
+                        valid.removeAll(prior.filterNot { isNonDialogueCredit(it.third) }.toSet())
+                        valid += local.filterNot { item -> valid.any { it.second == item.second && it.third == item.third } }
+                    }
+                } finally { cropLifetime.release() }
+            }
+            if (valid.isEmpty()) return@scanOcrFrames true
+            val glyphBoxes = valid.map { glyph(it.second) }
             val fragments = glyphBoxes.mapIndexed { index, box -> OcrDialogueFragment(valid[index].third, box) }
             val owned = valid.indices.filterTo(mutableSetOf()) { index ->
-                val center = slice.start + valid[index].second.centerY().toFloat() / bitmap.height * slice.height
+                val owner = candidates.filter { bubbleOwns(it, glyphBoxes[index]) }.minByOrNull { bubbleArea(it) }
+                val centerY = owner?.let { (it.top + it.bottom) / 2f } ?: (valid[index].second.centerY().toFloat() / bitmap.height)
+                val center = slice.start + centerY * slice.height
                 center >= slice.keepStart && center < slice.keepEnd
             }
-            // Run the trained model once per bounded OCR tile, off the UI thread. When the
-            // model or accelerator is unavailable the existing contour/mask fallback is kept.
-            val trained = withContext(Dispatchers.Default) { studioModel.predict(pixels, sw, sh) }
+            val protected = valid.indices.filterTo(mutableSetOf()) { valid[it].second in protectedRects }
+            val credits = valid.indices.filter { isNonDialogueCredit(valid[it].third) }.map { glyphBoxes[it] }
             val groups = withContext(Dispatchers.Default) {
                 val confirm: (List<Int>, NormalizedBubbleRect) -> NormalizedBubbleRect? = { indices, extent ->
-                    val neighboring = glyphBoxes.filterIndexed { index, _ -> index !in indices }
-                    val contour = detectSpeechBalloonRegion(pixels, sw, sh, extent, neighboring)
-                        ?: trained?.match(extent, neighboring)
-                    // Never hide an existing human correction by changing its source text or region key.
-                    val protected = contour != null && respectSavedEdits && indices.any { index ->
-                        val glyph = glyphBoxes[index]
-                        val oldRegion = detectSpeechBalloonRegion(
-                            pixels, sw, sh, glyph, glyphBoxes.filterIndexed { other, _ -> other != index },
-                        ) ?: glyph
-                        val previous = ocrTileToPageRect(oldRegion.left, oldRegion.top, oldRegion.right, oldRegion.bottom, slice)
-                        hasSavedFragmentEdit(page, fragments[index].text,
-                            NormalizedBubbleRect(previous.left, previous.top, previous.right, previous.bottom))
-                    }
-                    if (protected) null else contour
+                    val neighbors = glyphBoxes.filterIndexed { index, _ -> index !in indices && !isNonDialogueCredit(valid[index].third) }
+                    if (indices.any { it in protected }) null else
+                        detectSpeechBalloonRegion(pixels, sw, sh, extent, neighbors)
+                            ?: trained?.match(extent, neighbors)
+                            ?: detectStudioBalloonRegion(pixels, sw, sh, extent, neighbors)
                 }
-                when (activeLanguage) {
-                    SourceTextLanguage.ENGLISH -> groupEnglishDialogue(fragments, owned, confirm)
-                    SourceTextLanguage.JAPANESE, SourceTextLanguage.CHINESE -> groupStudioAsianDialogue(fragments, owned, confirm)
-                    else -> owned.sorted().map { index ->
-                        val fragment = fragments[index]
-                        OcrDialogueGroup(listOf(index), fragment.text, fragment.glyph)
-                    }
-                }
+                val direction = if (activeLanguage == SourceTextLanguage.JAPANESE || activeLanguage == SourceTextLanguage.CHINESE)
+                    DialogueDirection.RIGHT_TO_LEFT else DialogueDirection.LEFT_TO_RIGHT
+                groupBubbleDialogue(fragments, owned, candidates, direction, protected, confirm)
             }
             for (group in groups) {
                 coroutineContext.ensureActive()
                 val box = group.glyph
                 val detected = group.contour ?: withContext(Dispatchers.Default) {
-                    val neighbors = glyphBoxes.filterIndexed { index, _ -> index !in group.indices }
+                    val neighbors = glyphBoxes.filterIndexed { index, _ -> index !in group.indices && !isNonDialogueCredit(valid[index].third) }
                     val old = detectSpeechBalloonRegion(pixels, sw, sh, box, neighbors)
                     if (old != null) old else {
                         val previous = ocrTileToPageRect(box.left, box.top, box.right, box.bottom, slice)
@@ -438,12 +475,16 @@ class OnDeviceChapterTranslator(
                 val mask = if (detected != null) withContext(Dispatchers.Default) {
                     val masks = group.indices.map { index ->
                         val glyph = glyphBoxes[index]
-                        safeLightBubbleInk(pixels, sw, sh, glyph, detected)
+                        safeFlatLineInk(pixels, sw, sh, glyph, detected, credits)
+                            ?: safeSelectiveLightInk(pixels, sw, sh, glyph, detected, credits)
+                            ?: safeLightBubbleInk(pixels, sw, sh, glyph, detected)?.takeUnless { ink -> ink.spans.any { span -> credits.any { bubbleIntersection(span, it) > 0f } } }
                             ?: safeGradientBubbleInk(pixels, sw, sh, glyph, detected)
                             ?: safeStudioBubbleInk(pixels, sw, sh, glyph, detected)
                     }
                     // Never erase the gap between separate OCR fragments or partly hide a group.
-                    combineDialogueInk(masks)
+                    combineDialogueInk(masks)?.takeUnless { ink ->
+                        ink.spans.any { span -> credits.any { bubbleIntersection(span, it) > 0f } }
+                    }
                 } else null
                 val tileRect = detected ?: box
                 val fullRect = ocrTileToPageRect(
@@ -459,8 +500,9 @@ class OnDeviceChapterTranslator(
                 } else group.text
                 val english = if (toEnglish != null && recognizeTextScript(raw) != SourceTextLanguage.ENGLISH) {
                     toEnglish.translate(raw).awaitTask()
-                } else raw
-                val arabic = toArabic.translate(english).awaitTask()
+                } else if (activeLanguage == SourceTextLanguage.ENGLISH) prepareEnglishBubble(raw) else raw
+                val machineArabic = toArabic.translate(english).awaitTask()
+                val arabic = if (activeLanguage == SourceTextLanguage.ENGLISH) correctEnglishBubbleArabic(raw, machineArabic) else machineArabic
                 blocks += TranslatedTextBlock(
                     raw, arabic, fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
                     bubbleDetected = detected != null,
@@ -480,6 +522,55 @@ class OnDeviceChapterTranslator(
                 DialogueDirection.RIGHT_TO_LEFT else DialogueDirection.LEFT_TO_RIGHT
             TranslatedReaderPage(page.index, orderedDialogueIndices(blocks, direction).map { blocks[it] })
         }
+    }
+
+    private fun extractBubbleOcr(text: Text, width: Int, height: Int): List<Triple<String, Rect, String>> {
+        fun bounds(rect: Rect?): Rect? = rect?.let {
+            Rect(it.left.coerceIn(0, width), it.top.coerceIn(0, height),
+                it.right.coerceIn(0, width), it.bottom.coerceIn(0, height)).takeIf { r -> r.width() > 0 && r.height() > 0 }
+        }
+        return text.textBlocks.flatMap blocks@{ block ->
+            val box = bounds(block.boundingBox) ?: return@blocks emptyList()
+            if (activeLanguage == SourceTextLanguage.ENGLISH || activeLanguage == SourceTextLanguage.KOREAN) {
+                block.lines.flatMap lines@{ line ->
+                    val raw = cleanOcrDialogue(line.text)
+                    val rect = bounds(line.boundingBox) ?: return@lines emptyList()
+                    if (raw.isBlank()) return@lines emptyList()
+                    // Keep a domain/logo out of a dialogue line even when OCR joined the two.
+                    val elements = line.elements.mapNotNull { element ->
+                        val r = bounds(element.boundingBox) ?: return@mapNotNull null
+                        val value = cleanOcrDialogue(element.text)
+                        if (value.isBlank()) null else Triple(value, r, value)
+                    }
+                    val credits = elements.filter { isNonDialogueCredit(it.third) }
+                    if (credits.isEmpty() || isNonDialogueCredit(raw)) listOf(Triple(raw, rect, raw))
+                    else {
+                        val dialogue = elements.filterNot { isNonDialogueCredit(it.third) }
+                        val remaining = dialogue.joinToString(" ") { it.third }
+                        if (dialogue.isEmpty()) credits else credits + Triple(remaining,
+                            Rect(dialogue.minOf { it.second.left }, dialogue.minOf { it.second.top },
+                                dialogue.maxOf { it.second.right }, dialogue.maxOf { it.second.bottom }), remaining)
+                    }
+                }.ifEmpty {
+                    val raw = cleanOcrDialogue(block.text)
+                    if (raw.isBlank()) emptyList() else listOf(Triple(raw, box, raw))
+                }
+            } else {
+                val vertical = box.height() >= box.width() * 1.45f && block.lines.size > 1
+                val prior = if (vertical) block.lines.sortedWith(compareByDescending<Text.Line> {
+                    it.boundingBox?.centerX() ?: Int.MIN_VALUE
+                }.thenBy { it.boundingBox?.top ?: 0 }).joinToString("") { it.text.trim() } else block.text
+                val ordered = if (activeLanguage == SourceTextLanguage.JAPANESE) {
+                    val runs = block.lines.mapNotNull { line ->
+                        val r = line.boundingBox ?: return@mapNotNull null
+                        JapaneseOcrRun(line.text, r.left, r.top, r.right, r.bottom)
+                    }
+                    if (runs.size == block.lines.size) orderJapaneseVerticalRuns(runs, box.width(), box.height()) else null
+                } else null
+                val raw = cleanOcrDialogue(ordered ?: if (activeLanguage == SourceTextLanguage.JAPANESE) block.text else prior)
+                if (raw.isBlank()) emptyList() else listOf(Triple(cleanOcrDialogue(prior), box, raw))
+            }
+        }.take(240)
     }
 
     // An explicitly supplied provider may improve meaning using adjacent dialogue. Never

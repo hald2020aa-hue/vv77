@@ -118,6 +118,8 @@ internal class StudioAiBalloonRegions private constructor(
     private val width: Int, private val height: Int, private val labels: IntArray,
     private val boxes: Map<Int, NormalizedBubbleRect>,
 ) {
+    fun regions(): List<NormalizedBubbleRect> = boxes.values.toList()
+
     fun match(glyph: NormalizedBubbleRect, others: List<NormalizedBubbleRect>): NormalizedBubbleRect? {
         val left = floor(glyph.left * width).toInt().coerceIn(0, width - 1)
         val top = floor(glyph.top * height).toInt().coerceIn(0, height - 1)

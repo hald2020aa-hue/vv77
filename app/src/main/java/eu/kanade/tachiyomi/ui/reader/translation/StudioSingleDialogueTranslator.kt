@@ -40,7 +40,12 @@ internal suspend fun translateStudioCorrectedText(
         if (policy == ReaderModelDownload.DOWNLOADED_ONLY) {
             check(ReaderLocalModelManager.missing(source.tag).isEmpty()) { "Language models are not downloaded" }
         } else withTimeout(180_000) { intermediate?.downloadModelIfNeeded(policy.conditions())?.awaitStudioTask(); arabicClient.downloadModelIfNeeded(policy.conditions()).awaitStudioTask() }
-        return withTimeout(45_000) { arabicClient.translate(intermediate?.translate(original)?.awaitStudioTask() ?: original).awaitStudioTask() }
+        return withTimeout(45_000) {
+            val text = intermediate?.translate(original)?.awaitStudioTask()
+                ?: if (source == SourceTextLanguage.ENGLISH) prepareEnglishBubble(original) else original
+            val result = arabicClient.translate(text).awaitStudioTask()
+            if (source == SourceTextLanguage.ENGLISH) correctEnglishBubbleArabic(original, result) else result
+        }
     } finally { intermediate?.close(); arabic?.close() }
 }
 

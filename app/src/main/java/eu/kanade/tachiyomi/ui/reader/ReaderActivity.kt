@@ -1335,11 +1335,17 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
             append("\nوضع الترجمة السياقية الاختياري: ").append(if (studioRemote.isEnabled()) "مفعّل" else "متوقف (محلي)")
             append("\nالصفحات التي استلمت مراجعة سياقية: ").append(state?.translated?.values?.count { it.contextReviewed } ?: 0)
+            val allDialogues = state?.translated?.values.orEmpty().flatMap { it.blocks }
+            append("\nالفقرات المكتشفة داخل الفقاعات: ").append(allDialogues.count { it.bubbleDetected })
+            append("\nالفقرات الجاهزة للتنظيف والاستبدال: ").append(allDialogues.count { it.bubbleDetected && it.inkMask != null })
+            append("\nالفقرات التي بقي أصلها محفوظًا (راجع لوحة الترجمة أو محرر الفقاعات): ")
+                .append(allDialogues.count { !it.bubbleDetected || it.inkMask == null })
+
             append("\nالنماذج: يُطلب تنزيلها على الجهاز عند أول ترجمة")
             append("\nالكاش: النصوص والإحداثيات فقط؛ الصور الأصلية لا تُعدّل")
         }
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("تشخيص الترجمة V9")
+            .setTitle("تشخيص ترجمة الفقاعات")
             .setMessage(diagnostic)
             .setPositiveButton(android.R.string.ok, null)
             .show()

@@ -16,7 +16,6 @@ import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlin.math.min
 
 internal data class StudioExportPage(val open: () -> InputStream, val blocks: List<TranslatedTextBlock>)
 internal data class StudioExportResult(val pages: Int, val replaced: Int, val unplaced: Int)
@@ -78,9 +77,9 @@ private fun drawStudioExportBubble(canvas: Canvas, width: Int, height: Int, bloc
     val mask = block.inkMask ?: return false
     if (mask.spans.isEmpty() || mask.spans.any { studioClip(it, bounds) != it }) return false
     val rect = RectF(bounds.left * width, bounds.top * height, bounds.right * width, bounds.bottom * height)
-    val padding = min(rect.width(), rect.height()) * .15f
+    val padding = rect.width() * .15f
     val inner = (rect.width() - 2 * padding).toInt()
-    val h = (rect.height() - 2 * padding).toInt()
+    val h = (rect.height() * .74f).toInt()
     if (inner < 12 || h < 12) return false
     val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = block.studioTextColor ?: studioContrast(mask.color) }
     var font = (h * .65f * (block.studioFontScale ?: 1f)).coerceAtMost(width * .09f).coerceAtLeast(12f)
