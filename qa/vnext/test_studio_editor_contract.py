@@ -33,7 +33,8 @@ class StudioEditorContract(unittest.TestCase):
                 self.assertIn("@+id/" + action, xml)
     def test_preview_package_separate_and_model_pinned(self):
         gradle=(ROOT/"app/build.gradle.kts").read_text()
-        self.assertIn('getOrElse(true)',gradle)
+        self.assertIn('providers.gradleProperty("jh.studioPreview")',gradle)
+        self.assertIn('getOrElse(false)',gradle)
         self.assertIn('if (studioPreview) ".studio"',gradle)
         self.assertIn("fetchStudioBalloonModel",gradle)
         self.assertIn("SHA256",(ROOT/"scripts/fetch_studio_balloon_model.py").read_text())

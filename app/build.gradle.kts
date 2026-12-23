@@ -23,7 +23,7 @@ if (gradle.startParameter.taskRequests.toString().contains("Standard")) {
 
 // For the user-requested single APK build. Other variants retain their original ABI options.
 // AI Studio is separately installable while the VNEXT 118 release stays unchanged.
-val studioPreview = providers.gradleProperty("jh.studioPreview").map { it.toBoolean() }.getOrElse(true)
+val studioPreview = providers.gradleProperty("jh.studioPreview").map { it.toBoolean() }.getOrElse(false)
 val arm64Only = providers.gradleProperty("jh.arm64Only").map { it.toBoolean() }.getOrElse(false)
 val supportedAbis = if (arm64Only) setOf("arm64-v8a") else setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
 
