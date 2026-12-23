@@ -46,6 +46,7 @@
         android:supportsRtl="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="${studioAppLabel}"
+        tools:replace="android:label"
         android:largeHeap="true"
         android:localeConfig="@xml/locales_config"
         android:theme="@style/Theme.Tachiyomi"
