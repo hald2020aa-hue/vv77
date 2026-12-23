@@ -16,15 +16,6 @@ internal fun bubbleOwns(region: NormalizedBubbleRect, glyph: NormalizedBubbleRec
         region.top <= glyph.top + .004f && region.bottom >= glyph.bottom - .004f
 }
 
-internal fun isNonDialogueCredit(text: String): Boolean {
-    val clean = cleanOcrDialogue(text).trim().lowercase(Locale.ROOT)
-    if (clean.isEmpty()) return true
-    // A complete domain/URL is a credit, not a spoken line. Never remove sentences that mention a domain.
-    val joined = clean.replace(Regex("\\s*\\.\\s*"), ".")
-    return Regex("^(?:https?://)?(?:www\\.)?[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9][a-z0-9-]*)*\\.(?:com|net|org|io|co|to|me|xyz|gg|site|info|app)(?:/[^\\s]*)?$")
-        .matches(joined)
-}
-
 /**
  * Find near-white enclosed components independently of OCR. Covers clean interiors of
  * thought/spiky/oval/rectangular balloons, including those OCR missed. An open margin,

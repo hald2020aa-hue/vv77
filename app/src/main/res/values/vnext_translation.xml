@@ -79,4 +79,11 @@
     <string name="vnext_background_ivory">Ivory</string>
     <string name="vnext_background_dark">Dark</string>
     <string name="vnext_background_transparent">Transparent with outlined text</string>
+    <string name="studio_font">Font</string>
+    <string name="studio_sans">Sans serif</string>
+    <string name="studio_serif">Serif</string>
+    <string name="studio_alignment">Alignment</string>
+    <string name="studio_center">Center</string>
+    <string name="studio_restore_brush">Restore</string>
+    <string name="studio_unsafe_fit">Some text could not fit safely. Open the Translation Panel or edit the bubble.</string>
 </resources>

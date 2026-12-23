@@ -10,6 +10,8 @@ data class TranslationInkMask(
     val color: Int,
     val spans: List<NormalizedBubbleRect>,
     val spanColors: List<Int>? = null,
+    // Relative to the balloon, invariant under tile, zoom and spread transforms.
+    val textArea: NormalizedBubbleRect? = null,
 )
 
 internal fun combineDialogueInk(masks: List<TranslationInkMask?>): TranslationInkMask? {

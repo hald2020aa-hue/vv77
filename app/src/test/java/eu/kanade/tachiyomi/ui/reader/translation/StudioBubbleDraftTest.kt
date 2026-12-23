@@ -5,6 +5,16 @@ import org.junit.Test
 
 class StudioBubbleDraftTest {
     private val target = NormalizedBubbleRect(.2f, .2f, .8f, .8f)
+    @Test fun restoreLeavesOnlyTheSurroundingPaper() {
+        val original = StudioBubbleDraft(target).paint(target)
+        val brush = NormalizedBubbleRect(.4f, .4f, .6f, .6f)
+        val result = original.restore(brush)
+        assertEquals(4, result.spans.size)
+        assertTrue(result.spans.none { studioClip(it, brush) != null })
+        assertEquals(.32f, result.spans.sumOf { bubbleArea(it).toDouble() }.toFloat(), .0001f)
+        assertEquals(listOf(target), original.spans)
+        assertTrue(result.restore(target).spans.isEmpty())
+    }
     @Test fun manualPaintIsClippedToSelectedBubble() {
         val draft = StudioBubbleDraft(target).paint(NormalizedBubbleRect(.1f, .3f, .4f, .9f))
         assertEquals(listOf(NormalizedBubbleRect(.2f, .3f, .4f, .8f)), draft.spans)

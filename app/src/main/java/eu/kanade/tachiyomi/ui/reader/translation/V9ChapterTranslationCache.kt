@@ -21,7 +21,7 @@ class V9ChapterTranslationCache(context: Context) {
     private fun key(chapter: ReaderChapter, source: SourceTextLanguage): String {
         val pages = chapter.pages.orEmpty()
         val fingerprint = buildString {
-            append("bubble-recovery-3|")
+            append("segmented-layout-122|")
             append(chapter.chapter.id)
             append('|')
             append(source.tag)
@@ -87,7 +87,10 @@ class V9ChapterTranslationCache(context: Context) {
                         }
                         // Older builds recorded empty OCR pages as completed. They
                         // contain no Arabic text and must not prevent a fresh attempt.
-                        if (values.isNotEmpty()) put(index, TranslatedReaderPage(index, values))
+                        if (values.isNotEmpty()) {
+                            val retry = if (item.optBoolean("partial")) "نتيجة جزئية، أعد محاولة الصفحة" else null
+                            put(index, TranslatedReaderPage(index, values, retry))
+                        }
                     }
                 }
             }.getOrDefault(emptyMap())
@@ -115,7 +118,14 @@ class V9ChapterTranslationCache(context: Context) {
                 values.all { (it ushr 24) == 255 }
             } ?: return null
         }
-        return TranslationInkMask(color, spans, colors)
+        val area = if (block.has("area")) {
+            val a = block.optJSONArray("area") ?: return null
+            normalizedBubbleRect(
+                a.optDouble(0).toFloat(), a.optDouble(1).toFloat(),
+                a.optDouble(2).toFloat(), a.optDouble(3).toFloat(),
+            ) ?: return null
+        } else null
+        return TranslationInkMask(color, spans, colors, area)
     }
 
     suspend fun write(
@@ -129,9 +139,12 @@ class V9ChapterTranslationCache(context: Context) {
             val pages = JSONArray()
             // Masks are optional. Keep text reusable even for chapters with many masked bubbles.
             var remainingInkSpans = 4_000
-            saved.values.asSequence().filter { hasReadableTranslation(it) }.sortedBy { it.pageIndex }.take(500).forEach { page ->
+            saved.values.asSequence().filter { it.blocks.any { b -> b.arabic.isNotBlank() } }.sortedBy { it.pageIndex }.take(500).forEach { page ->
                 val blocks = JSONArray()
-                page.blocks.take(150).forEach { b ->
+                val complete = page.blocks.filter { it.original.length <= 8000 && it.arabic.length <= 8000 }.take(150)
+                var partial = page.error != null || complete.size < page.blocks.size
+                complete.forEach { b ->
+                    if ((b.inkMask?.spans?.size ?: 0) > remainingInkSpans) partial = true
                     blocks.put(JSONObject().apply {
                         put("src", b.original.take(8_000)); put("ar", b.arabic.take(8_000))
                         put("l", b.left.toDouble()); put("t", b.top.toDouble())
@@ -140,6 +153,10 @@ class V9ChapterTranslationCache(context: Context) {
                         b.inkMask?.takeIf { it.spans.size in 1..minOf(remainingInkSpans, MAX_INK_SPANS) }?.let { ink ->
                             remainingInkSpans -= ink.spans.size
                             put("inkColor", ink.color)
+                            ink.textArea?.let { a ->
+                                put("area", JSONArray().put(a.left.toDouble()).put(a.top.toDouble())
+                                    .put(a.right.toDouble()).put(a.bottom.toDouble()))
+                            }
                             ink.spanColors?.takeIf { it.size == ink.spans.size }?.let { colors ->
                                 put("inkSpanColors", JSONArray().apply { colors.forEach { put(it) } })
                             }
@@ -152,7 +169,7 @@ class V9ChapterTranslationCache(context: Context) {
                         }
                     })
                 }
-                pages.put(JSONObject().put("index", page.pageIndex).put("blocks", blocks))
+                pages.put(JSONObject().put("index", page.pageIndex).put("partial", partial).put("blocks", blocks))
             }
             val bytes = JSONObject().put("pages", pages).toString().toByteArray(Charsets.UTF_8)
             if (bytes.size > 2_000_000) return@withContext

@@ -77,17 +77,18 @@ private fun drawStudioExportBubble(canvas: Canvas, width: Int, height: Int, bloc
     val mask = block.inkMask ?: return false
     if (mask.spans.isEmpty() || mask.spans.any { studioClip(it, bounds) != it }) return false
     val rect = RectF(bounds.left * width, bounds.top * height, bounds.right * width, bounds.bottom * height)
-    val padding = rect.width() * .15f
-    val inner = (rect.width() - 2 * padding).toInt()
-    val h = (rect.height() * .74f).toInt()
+    val area = mask.layoutRect(rect)
+    val inner = area.width().toInt()
+    val h = area.height().toInt()
     if (inner < 12 || h < 12) return false
     val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = block.studioTextColor ?: studioContrast(mask.color) }
+    textPaint.typeface = studioTypeface(block.studioSerif)
     var font = (h * .65f * (block.studioFontScale ?: 1f)).coerceAtMost(width * .09f).coerceAtLeast(12f)
     var layout: StaticLayout? = null
     while (font >= 12f) {
         textPaint.textSize = font
         val attempt = StaticLayout.Builder.obtain(block.arabic, 0, block.arabic.length, textPaint, inner)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER).setTextDirection(TextDirectionHeuristics.RTL).setIncludePad(false).build()
+            .setAlignment(studioAlignment(block.studioRightAligned)).setTextDirection(TextDirectionHeuristics.RTL).setIncludePad(false).build()
         if (attempt.height <= h && (0 until attempt.lineCount).all { attempt.getLineWidth(it) <= inner }) {
             layout = attempt
             break
@@ -102,7 +103,7 @@ private fun drawStudioExportBubble(canvas: Canvas, width: Int, height: Int, bloc
         paint.color = mask.spanColors?.getOrNull(index) ?: mask.color
         canvas.drawRect(span.left * width, span.top * height, span.right * width, span.bottom * height, paint)
     }
-    canvas.translate(rect.left + padding, rect.top + (rect.height() - ready.height) / 2)
+    canvas.translate(area.left, area.centerY() - ready.height / 2f)
     ready.draw(canvas)
     canvas.restoreToCount(save)
     return true

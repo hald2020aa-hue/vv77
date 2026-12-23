@@ -12,14 +12,35 @@ internal data class StudioBubbleDraft(
     val fontScale: Float = 1f,
     val maskEdited: Boolean = false,
     val sourceOverride: String? = null,
+    val serif: Boolean? = null,
+    val rightAligned: Boolean? = null,
 ) {
     fun withBounds(value: NormalizedBubbleRect): StudioBubbleDraft =
         copy(bounds = value, spans = spans.mapNotNull { studioClip(it, value) })
 
     fun paint(span: NormalizedBubbleRect): StudioBubbleDraft {
         val clipped = studioClip(span, bounds) ?: return this
-        if (spans.size >= STUDIO_MAX_PAINT_SPANS) return this
+        if (spans.lastOrNull() == clipped || spans.size >= STUDIO_MAX_PAINT_SPANS) return this
         return copy(spans = spans + clipped, maskEdited = true)
+    }
+
+    /** Cut brush coverage out of the overlay, leaving the source untouched. */
+    fun restore(brush: NormalizedBubbleRect): StudioBubbleDraft {
+        val remaining = buildList<NormalizedBubbleRect> {
+            for (span in spans) {
+                val cut = studioClip(span, brush)
+                if (cut == null) {
+                    add(span)
+                    continue
+                }
+                normalizedBubbleRect(span.left, span.top, span.right, cut.top)?.let { add(it) }
+                normalizedBubbleRect(span.left, cut.bottom, span.right, span.bottom)?.let { add(it) }
+                normalizedBubbleRect(span.left, cut.top, cut.left, cut.bottom)?.let { add(it) }
+                normalizedBubbleRect(cut.right, cut.top, span.right, cut.bottom)?.let { add(it) }
+            }
+        }
+        if (remaining.size > STUDIO_MAX_PAINT_SPANS || remaining == spans) return this
+        return copy(spans = remaining, maskEdited = true)
     }
 
     fun toBlock(original: TranslatedTextBlock): TranslatedTextBlock {
@@ -28,11 +49,14 @@ internal data class StudioBubbleDraft(
         }
         val mask = if (maskEdited) {
             spans.takeIf { it.isNotEmpty() }?.let { TranslationInkMask(fillColor, it) }
-        } else retained
+        } else if (bounds == NormalizedBubbleRect(original.left, original.top, original.right, original.bottom)) {
+            retained
+        } else retained?.copy(textArea = null)
         return original.copy(
             original = sourceOverride ?: original.original,
             left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
             bubbleDetected = original.bubbleDetected || mask != null,
+            studioSerif = serif, studioRightAligned = rightAligned,
             inkMask = mask, studioTextColor = textColor, studioFontScale = fontScale.coerceIn(.6f, 1.8f),
         )
     }

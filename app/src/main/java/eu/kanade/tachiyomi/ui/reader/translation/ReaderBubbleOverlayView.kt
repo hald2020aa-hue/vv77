@@ -13,6 +13,8 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 import android.widget.ImageView
+import android.widget.Toast
+import eu.kanade.tachiyomi.R
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import kotlin.math.max
 import kotlin.math.min
@@ -26,6 +28,7 @@ class ReaderBubbleOverlayView(
     context: Context,
     private val imageView: () -> View?,
 ) : View(context) {
+    private var informedAboutPanel = false
     private var blocks: List<TranslatedTextBlock> = emptyList()
     private var enabled = false
     private var backgroundOpacity = 0.83f
@@ -89,10 +92,17 @@ class ReaderBubbleOverlayView(
         for ((block, original) in projected) {
             if (mode != ReaderTranslationMode.LEGACY) {
                 if (mode == ReaderTranslationMode.SMART_REPLACE) {
-                    // Do not silently hide a successful translation. If paper repair is
-                    // uncertain, preserve the original and show the halo-only nearby text.
-                    if (drawSafeInnerText(canvas, block, original)) continue
-                    drawSubtitle(canvas, block, original, occupied, false)
+                    // Failed fits stay in the translation panel. Subtitle mode remains explicit.
+                    if (!drawSafeInnerText(canvas, block, original) && !informedAboutPanel &&
+                        canvas.clipBounds.intersects(original.left.toInt(), original.top.toInt(),
+                            original.right.toInt(), original.bottom.toInt())) {
+                        informedAboutPanel = true
+                        post {
+                            if (isShown && enabled && mode == ReaderTranslationMode.SMART_REPLACE) {
+                                Toast.makeText(context, R.string.studio_unsafe_fit, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                     continue
                 }
                 drawSubtitle(canvas, block, original, occupied, mode == ReaderTranslationMode.DUAL_LANGUAGE)
@@ -123,13 +133,12 @@ class ReaderBubbleOverlayView(
 
     private fun drawSafeInnerText(canvas: Canvas, block: TranslatedTextBlock, box: RectF): Boolean {
         val ink = block.inkMask?.takeIf { block.bubbleDetected && it.spans.isNotEmpty() } ?: return false
-        // Insets keep text within a rounded balloon's interior instead of its corners.
-        val padding = (box.width() * 0.15f).coerceAtLeast(2f * screenDensity)
-        val usableWidth = (box.width() - padding * 2).toInt()
-        val usableHeight = (box.height() * .74f).toInt()
+        val area = ink.layoutRect(box)
+        val usableWidth = area.width().toInt()
+        val usableHeight = area.height().toInt()
         if (usableWidth < 12 || usableHeight < 12) return false
         textPaint.color = block.studioTextColor ?: studioContrast(ink.color)
-        val text = fitText(block.arabic, usableWidth, usableHeight, false, block.studioFontScale ?: 1f) ?: return false
+        val text = fitText(block.arabic, usableWidth, usableHeight, false, block.studioFontScale ?: 1f, block) ?: return false
         val scaleX = box.width() / (block.right - block.left)
         val scaleY = box.height() / (block.bottom - block.top)
         if (!scaleX.isFinite() || !scaleY.isFinite()) return false
@@ -149,7 +158,7 @@ class ReaderBubbleOverlayView(
                 erasePaint,
             )
         }
-        canvas.translate(box.left + padding, box.top + (box.height() - text.height) / 2)
+        canvas.translate(area.left, area.centerY() - text.height / 2f)
         text.draw(canvas)
         canvas.restoreToCount(checkpoint)
         return true
@@ -219,16 +228,20 @@ class ReaderBubbleOverlayView(
         text.draw(canvas)
     }
 
-    private fun fitText(text: String, width: Int, height: Int, source: Boolean, localScale: Float = 1f): StaticLayout? {
+    private fun fitText(text: String, width: Int, height: Int, source: Boolean, localScale: Float = 1f, block: TranslatedTextBlock? = null): StaticLayout? {
         if (width < 1 || height < 1 || text.isEmpty()) return null
-        textPaint.typeface = if (source) android.graphics.Typeface.DEFAULT else arabicTypeface
+        textPaint.typeface = when {
+            source -> android.graphics.Typeface.DEFAULT
+            block?.studioSerif != null -> studioTypeface(block.studioSerif, typography.bold)
+            else -> arabicTypeface
+        }
         val smallest = (if (source) 10f else 7f) * scaledDensity
         var size = (if (source) 14f else 21f) * scaledDensity * fontScale * localScale.coerceIn(.6f, 1.8f)
         size = size.coerceAtLeast(smallest)
         while (true) {
             textPaint.textSize = size
             val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
-                .setAlignment(if (typography.rightAligned && !source) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER)
+                .setAlignment(if ((block?.studioRightAligned ?: typography.rightAligned) && !source) Layout.Alignment.ALIGN_NORMAL else Layout.Alignment.ALIGN_CENTER)
                 .setTextDirection(if (source) TextDirectionHeuristics.FIRSTSTRONG_LTR else TextDirectionHeuristics.RTL)
                 .setLineSpacing(0f, if (source) 1f else typography.lineMultiplier)
                 .setIncludePad(false)

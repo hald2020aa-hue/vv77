@@ -76,10 +76,11 @@ internal class StudioRemoteTranslation(context: Context, private val privateMode
             val result = JSONObject(input.readUtf8()).getJSONArray("choices").getJSONObject(0)
                 .getJSONObject("message").getString("content")
             val rows = JSONObject(result).getJSONArray("translations")
-            if (rows.length() != request.dialogue.size) return emptyList()
-            (0 until rows.length()).map { i ->
-                val row = rows.getJSONObject(i)
-                StudioContextResult(row.getInt("id"), row.getString("arabic"))
+            if (rows.length() > 120) return emptyList()
+            (0 until rows.length()).mapNotNull { i ->
+                val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                val id = row.opt("id") as? Int ?: return@mapNotNull null
+                StudioContextResult(id, row.opt("arabic") as? String ?: "")
             }
         }
     }

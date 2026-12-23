@@ -1333,6 +1333,18 @@ class ReaderActivity : BaseActivity<ReaderActivityBinding>() {
             append("\nالاكتشاف التلقائي: ")
             append(if (translationUiPrefs.getBoolean(ReaderTranslationPrefs.AUTO_TRANSLATE, false)) "مفعّل" else "متوقف")
             if (failure != null) append("\nسبب فشل الصفحة: ").append(failure)
+            result?.diagnostics?.let { stats ->
+                append("\nشرائح الصورة: ").append(stats.tiles)
+                append("، تعذّر التقسيم بالنموذج في ").append(stats.unavailableTiles)
+                append("\nمناطق النموذج قبل الدمج: ").append(stats.proposals)
+                stats.confidence?.let { append("، متوسط الثقة: ").append(it).append("%") }
+                append("\nمحاولات قراءة المناطق: ").append(stats.cropAttempts)
+                append("، مجموعات الحوار: ").append(stats.groups)
+                append("\nترجمات أُعيد استخدامها: ").append(stats.reused)
+            }
+            append("\nحوارات راجعها المزود السياقي: ").append(result?.reviewedCount ?: 0)
+            append("\nحوارات بلا قناع آمن، متاحة في لوحة الترجمة: ")
+                .append(result?.blocks?.count { it.inkMask == null } ?: 0)
             val failedPages = state?.translated?.values.orEmpty().filter { it.error != null }
             for (failed in failedPages.take(8)) {
                 append("\nصفحة ").append(failed.pageIndex + 1).append(": ").append(failed.error)

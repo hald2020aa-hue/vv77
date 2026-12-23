@@ -79,4 +79,11 @@
     <string name="vnext_background_ivory">عاجية</string>
     <string name="vnext_background_dark">داكنة</string>
     <string name="vnext_background_transparent">شفافة مع تحديد النص</string>
+    <string name="studio_font">الخط</string>
+    <string name="studio_sans">بلا زوائد</string>
+    <string name="studio_serif">بزوائد</string>
+    <string name="studio_alignment">المحاذاة</string>
+    <string name="studio_center">توسيط</string>
+    <string name="studio_restore_brush">استعادة</string>
+    <string name="studio_unsafe_fit">تعذّر وضع بعض الترجمات بأمان. افتح لوحة الترجمة أو حرّر الفقاعة.</string>
 </resources>

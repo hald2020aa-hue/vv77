@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.ui.reader.translation
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import android.content.Context
 import java.nio.FloatBuffer
 import java.security.MessageDigest
 import kotlin.math.ceil
@@ -15,7 +14,7 @@ import kotlin.math.roundToInt
  * NHWC, white letterbox, normalization (x/255 - .449)/.226. FP32 weights avoid FP16 CPU
  * kernel limitations. No page images or OCR text leave the device.
  */
-internal class StudioBalloonModel(private val context: Context) : AutoCloseable {
+internal class StudioBalloonModel(private val weights: () -> ByteArray) : AutoCloseable {
     private var session: OrtSession? = null
     private var unavailable = false
 
@@ -25,7 +24,7 @@ internal class StudioBalloonModel(private val context: Context) : AutoCloseable 
         session?.let { return it }
         if (Runtime.getRuntime().maxMemory() < 128L * 1024 * 1024) return null
         return try {
-            val bytes = context.assets.open("studio-balloon/model_fp32.onnx").use { it.readBytes() }
+            val bytes = weights()
             if (bytes.size !in 3_000_000..6_000_000 ||
                 MessageDigest.getInstance("SHA-256").digest(bytes)
                     .joinToString("") { "%02x".format(it.toInt() and 255) } != MODEL_SHA) {
@@ -48,12 +47,14 @@ internal class StudioBalloonModel(private val context: Context) : AutoCloseable 
     }
 
     @Synchronized
-    fun predict(pixels: IntArray, width: Int, height: Int): StudioAiBalloonRegions? {
+    fun predict(pixels: IntArray, width: Int, height: Int, multiScale: Boolean = true): StudioAiBalloonRegions? {
         if (width <= 0 || height <= 0 || width.toLong() * height != pixels.size.toLong() ||
             pixels.size > 640 * 640) return null
         val s = open() ?: return null
-        return try {
-            val scale = minOf(MODEL_W.toDouble() / width, MODEL_H.toDouble() / height)
+        val eligible = BooleanArray(pixels.size)
+        val confidence = FloatArray(pixels.size)
+        fun infer(factor: Double) {
+            val scale = minOf(MODEL_W.toDouble() / width, MODEL_H.toDouble() / height) * factor
             val rw = (width * scale).roundToInt().coerceIn(1, MODEL_W)
             val rh = (height * scale).roundToInt().coerceIn(1, MODEL_H)
             val ox = (MODEL_W - rw) / 2
@@ -70,11 +71,9 @@ internal class StudioBalloonModel(private val context: Context) : AutoCloseable 
             val env = OrtEnvironment.getEnvironment()
             OnnxTensor.createTensor(env, FloatBuffer.wrap(data), longArrayOf(1, MODEL_H.toLong(), MODEL_W.toLong(), 1)).use { tensor ->
                 s.run(mapOf("image" to tensor)).use { result ->
-                    val output = result.get("logits").orElse(null) as? OnnxTensor ?: return null
+                    val output = result.get("logits").orElse(null) as? OnnxTensor ?: error("Missing logits")
                     val logits = output.floatBuffer
-                    if (logits.limit() != MODEL_W * MODEL_H * 3) return null
-                    val eligible = BooleanArray(pixels.size)
-                    val confidence = FloatArray(pixels.size)
+                    check(logits.limit() == MODEL_W * MODEL_H * 3)
                     for (y in 0 until height) for (x in 0 until width) {
                         val mx = ox + ((x + .5) * rw / width).toInt().coerceIn(0, rw - 1)
                         val my = oy + ((y + .5) * rh / height).toInt().coerceIn(0, rh - 1)
@@ -84,12 +83,24 @@ internal class StudioBalloonModel(private val context: Context) : AutoCloseable 
                         val index = y * width + x
                         if (mask.isFinite() && conf.isFinite() && mask >= 0f) {
                             eligible[index] = true
-                            confidence[index] = ((sigmoid(mask) + sigmoid(conf)) / 2.0).toFloat()
+                            val score = ((sigmoid(mask) + sigmoid(conf)) / 2.0).toFloat()
+                            confidence[index] = maxOf(confidence[index], score)
                         }
                     }
-                    StudioAiBalloonRegions.fromMask(width, height, eligible, confidence)
                 }
             }
+        }
+        return try {
+            infer(1.0)
+            // Reuse the session sequentially. Smaller objects retain their native pass.
+            if (multiScale && Runtime.getRuntime().maxMemory() >= 192L * 1024 * 1024) {
+                try {
+                    infer(.5)
+                } catch (_: Exception) {
+                    // The full-scale prediction is still usable.
+                }
+            }
+            StudioAiBalloonRegions.fromMask(width, height, eligible, confidence)
         } catch (_: Exception) {
             unavailable = true
             null
@@ -117,7 +128,25 @@ internal class StudioBalloonModel(private val context: Context) : AutoCloseable 
 internal class StudioAiBalloonRegions private constructor(
     private val width: Int, private val height: Int, private val labels: IntArray,
     private val boxes: Map<Int, NormalizedBubbleRect>,
+    private val scores: Map<Int, Float>,
 ) {
+    fun textArea(region: NormalizedBubbleRect, credits: List<NormalizedBubbleRect>): NormalizedBubbleRect? {
+        val centreX = ((region.left + region.right) * width / 2).toInt().coerceIn(0, width - 1)
+        val centreY = ((region.top + region.bottom) * height / 2).toInt().coerceIn(0, height - 1)
+        if (labels[centreY * width + centreX] !in boxes) return null
+        val safe = interior(labels, width, height, region, credits) ?: return null
+        val w = region.right - region.left
+        val h = region.bottom - region.top
+        return normalizedBubbleRect(
+            (safe.left - region.left) / w, (safe.top - region.top) / h,
+            (safe.right - region.left) / w, (safe.bottom - region.top) / h,
+        )
+    }
+
+    internal fun containsPixel(index: Int) = labels[index] in boxes
+
+    fun meanConfidence(): Double? = scores.values.takeIf { it.isNotEmpty() }?.average()
+
     fun regions(): List<NormalizedBubbleRect> = boxes.values.toList()
 
     fun match(glyph: NormalizedBubbleRect, others: List<NormalizedBubbleRect>): NormalizedBubbleRect? {
@@ -152,6 +181,7 @@ internal class StudioAiBalloonRegions private constructor(
             val labels = IntArray(eligible.size)
             val queue = IntArray(eligible.size)
             val boxes = mutableMapOf<Int, NormalizedBubbleRect>()
+            val scores = mutableMapOf<Int, Float>()
             var id = 0
             for (start in eligible.indices) {
                 if (!eligible[start] || labels[start] != 0) continue
@@ -180,11 +210,12 @@ internal class StudioAiBalloonRegions private constructor(
                 }
                 if (tail >= 20 && tail <= eligible.size / 2 && score / tail >= .65 &&
                     x0 > 0 && y0 > 0 && x1 < width - 1 && y1 < height - 1) {
+                    scores[id] = (score / tail).toFloat()
                     boxes[id] = NormalizedBubbleRect(x0.toFloat() / width, y0.toFloat() / height,
                         (x1 + 1).toFloat() / width, (y1 + 1).toFloat() / height)
                 }
             }
-            return StudioAiBalloonRegions(width, height, labels, boxes)
+            return StudioAiBalloonRegions(width, height, labels, boxes, scores)
         }
     }
 }

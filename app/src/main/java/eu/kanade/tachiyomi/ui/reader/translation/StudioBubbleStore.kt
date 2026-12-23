@@ -69,6 +69,7 @@ internal class StudioBubbleStore(context: Context) {
         private fun encode(d: StudioBubbleDraft): JSONObject = JSONObject().put("bounds", rect(d.bounds))
             .put("spans", JSONArray().apply { d.spans.take(STUDIO_MAX_PAINT_SPANS).forEach { put(rect(it)) } })
             .put("fill", d.fillColor).put("text", d.textColor ?: JSONObject.NULL)
+            .put("serif", d.serif ?: JSONObject.NULL).put("right", d.rightAligned ?: JSONObject.NULL)
             .put("scale", d.fontScale.toDouble()).put("edited", d.maskEdited).put("source", d.sourceOverride ?: JSONObject.NULL)
 
         private fun decode(o: JSONObject): StudioBubbleDraft? {
@@ -78,7 +79,10 @@ internal class StudioBubbleStore(context: Context) {
                 readRect(spans.getJSONArray(it))?.let { span -> studioClip(span, bounds) }
             }
             val scale = o.optDouble("scale", 1.0).toFloat().takeIf { it.isFinite() }?.coerceIn(.6f, 1.8f) ?: 1f
-            return StudioBubbleDraft(bounds, clipped, o.optInt("fill", -1), if (o.isNull("text")) null else o.optInt("text"), scale, o.optBoolean("edited"), o.optString("source", "").take(8000).takeIf { !o.isNull("source") && it.isNotBlank() })
+            return StudioBubbleDraft(bounds, clipped, o.optInt("fill", -1), if (o.isNull("text")) null else o.optInt("text"), scale, o.optBoolean("edited"), o.optString("source", "").take(8000).takeIf { !o.isNull("source") && it.isNotBlank() },
+                serif = o.optBoolean("serif").takeUnless { o.isNull("serif") },
+                rightAligned = o.optBoolean("right").takeUnless { o.isNull("right") },
+            )
         }
     }
 }

@@ -95,9 +95,29 @@ internal class StudioBubbleEditorDialog(
         button(controls, R.string.studio_brush) { preview.mode = 1; preview.invalidate() }
         button(controls, R.string.studio_pick_color) { preview.mode = 2; preview.invalidate() }
         val tools = row()
+        button(tools, R.string.studio_restore_brush) { preview.mode = 3; preview.invalidate() }
         button(tools, R.string.studio_undo) { history.undo(); preview.invalidate() }
         button(tools, R.string.studio_redo) { history.redo(); preview.invalidate() }
         button(tools, R.string.studio_clear_mask) { history.checkpoint(); history.update(history.current.copy(spans = emptyList(), maskEdited = true)); preview.invalidate() }
+        val style = row()
+        fun choose(title: Int, first: Int, second: Int, applyChoice: (Boolean?) -> Unit) {
+            val choices = arrayOf(R.string.studio_auto, first, second).map { context.getString(it) }
+            AlertDialog.Builder(context).setTitle(title).setItems(choices.toTypedArray()) { _, index ->
+                history.checkpoint()
+                applyChoice(if (index == 0) null else index == 2)
+                preview.invalidate()
+            }.show()
+        }
+        button(style, R.string.studio_font) {
+            choose(R.string.studio_font, R.string.studio_sans, R.string.studio_serif) {
+                history.update(history.current.copy(serif = it))
+            }
+        }
+        button(style, R.string.studio_alignment) {
+            choose(R.string.studio_alignment, R.string.studio_center, R.string.vnext_typography_right) {
+                history.update(history.current.copy(rightAligned = it))
+            }
+        }
         val more = row()
         button(more, R.string.studio_zoom) { preview.toggleZoom() }
         button(more, R.string.studio_before_after) { preview.showEdits = !preview.showEdits; preview.invalidate() }
@@ -220,17 +240,19 @@ private class StudioEditorCanvas(
         val draft = history.current
         val region = screen(draft.bounds)
         if (showEdits) {
-            paint.color = draft.fillColor
-            draft.spans.forEach { canvas.drawRect(screen(it), paint) }
             if (draft.spans.isNotEmpty() && arabic.isNotBlank() && region.width() > 16 && region.height() > 16) {
                 val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = draft.textColor ?: studioContrast(draft.fillColor) }
+                tp.typeface = studioTypeface(draft.serif)
                 val inner = (region.width() * .85f).toInt().coerceAtLeast(1)
                 var size = (region.height() * .32f * draft.fontScale).coerceIn(8f, 64f)
                 while (size >= 8f) {
                     tp.textSize = size
                     val layout = StaticLayout.Builder.obtain(arabic, 0, arabic.length, tp, inner)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setTextDirection(TextDirectionHeuristics.RTL).setIncludePad(false).build()
-                    if (layout.height <= region.height() * .9f) {
+                        .setAlignment(studioAlignment(draft.rightAligned)).setTextDirection(TextDirectionHeuristics.RTL).setIncludePad(false).build()
+                    if (layout.height <= region.height() * .9f &&
+                        (0 until layout.lineCount).all { layout.getLineWidth(it) <= inner }) {
+                        paint.color = draft.fillColor
+                        draft.spans.forEach { canvas.drawRect(screen(it), paint) }
                         val guard = canvas.save()
                         canvas.clipRect(region)
                         canvas.translate(region.left + (region.width() - inner) / 2, region.top + (region.height() - layout.height) / 2)
@@ -265,14 +287,14 @@ private class StudioEditorCanvas(
                     val px = (x * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
                     val py = (y * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
                     history.update(history.current.copy(fillColor = bitmap.getPixel(px, py) or 0xff000000.toInt(), maskEdited = true))
-                } else if (mode == 1) paintBetween(x, y, x, y)
+                } else if (mode == 1 || mode == 3) paintBetween(x, y, x, y)
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 if (mode == 0) {
                     normalizedBubbleRect(min(x, downX), min(y, downY), max(x, downX), max(y, downY))
                         ?.takeIf { it.right - it.left >= .006f && it.bottom - it.top >= .006f }
                         ?.let { history.update(history.current.withBounds(it)) }
-                } else if (mode == 1) {
+                } else if (mode == 1 || mode == 3) {
                     paintBetween(lastX, lastY, x, y)
                     lastX = x; lastY = y
                 }
@@ -294,7 +316,7 @@ private class StudioEditorCanvas(
         for (i in 0..steps) {
             val x = x1 + (x2-x1)*i/steps
             val y = y1 + (y2-y1)*i/steps
-            normalizedBubbleRect(x-rx, y-ry, x+rx, y+ry)?.let { draft = draft.paint(it) }
+            normalizedBubbleRect(x-rx, y-ry, x+rx, y+ry)?.let { draft = if (mode == 3) draft.restore(it) else draft.paint(it) }
         }
         history.update(draft)
     }
