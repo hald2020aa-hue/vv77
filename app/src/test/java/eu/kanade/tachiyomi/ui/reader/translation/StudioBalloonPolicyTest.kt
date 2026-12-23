@@ -16,7 +16,7 @@ class StudioBalloonPolicyTest {
             val x = i % size
             val y = i / size
             if (((x - 50) * (x - 50)) / 484.0 + ((y - 50) * (y - 50)) / 324.0 <= 1) paper else art
-        }.apply { for (y in 45..52) for (x in 47..48) this[y * size + x] = ink }
+        }.apply { for (y in 45..52) for (x in 47..48) this[y * this@StudioBalloonPolicyTest.size + x] = ink }
 
     @Test fun coloredAndDarkEnclosuresAreDetectedAndMasksKeepTheirOriginalColor() {
         for ((paper, ink) in listOf(background to black, dark to white)) {
