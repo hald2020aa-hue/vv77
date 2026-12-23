@@ -18,7 +18,10 @@ required = (
     'BitmapRegionDecoder.newInstance(stream, false)',
     'ocrTileSlices(wide, tall, sampleSize)',
     'ocrTileToPageRect(',
-    'hasReadableTranslation(translated)',
+    'keepPartialTranslation(existing[page.index], translated)',
+    'recovered.blocks.isNotEmpty()',
+    'retained[it]?.let(::hasReadableTranslation) == true',
+    'Recovery(prior)',
     'withTimeoutOrNull(120_000L)',
     'intermediate?.downloadModelIfNeeded(conditions)',
     'translator.downloadModelIfNeeded(conditions)',
@@ -29,8 +32,14 @@ for s in required:
 for s in ('fun languageDetectionSampleOrder(', 'fun ocrTileSlices(',
           'fun ocrTileToPageRect(', 'fun hasReadableTranslation('):
     assert s in policy, 'Pure safety policy missing: '+s
-assert 'if (values.isNotEmpty()) put(index' in cache
-assert 'filter { hasReadableTranslation(it) }' in cache
+# Partial pages may persist, but they must still require a retry when restored.
+assert 'page.error == null && page.blocks.any { it.arabic.isNotBlank() }' in policy
+assert 'if (values.isNotEmpty()) {' in cache
+assert 'filter { it.blocks.any { b -> b.arabic.isNotBlank() } }' in cache
+assert 'var partial = page.error != null || complete.size < page.blocks.size' in cache
+assert '.put("partial", partial)' in cache
+assert 'val retry = if (item.optBoolean("partial"))' in cache
+assert 'put(index, TranslatedReaderPage(index, values, retry))' in cache
 assert 'autoTranslationAttempts >= 2' in reader
 assert 'lastAutoTranslationLanguage' not in reader
 assert 'v12_neon_details_header' in holder and 'v12_neon_details_header' in controller
